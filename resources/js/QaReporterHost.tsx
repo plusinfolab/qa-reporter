@@ -302,9 +302,10 @@ export default function QaReporterHost({
     const [submittedReceipt, setSubmittedReceipt] = useState<{
         id: number;
         reference: string;
-        prompt: string;
+        prompt: string | null;
     } | null>(null);
     const [copiedPrompt, setCopiedPrompt] = useState(false);
+    const canViewAgentTools = Boolean(config.canAccessTriage);
 
     // 60fps imperative refs for picker highlight
     const overlayBoxRef = useRef<HTMLDivElement | null>(null);
@@ -1121,16 +1122,18 @@ export default function QaReporterHost({
 
             const reference = String(res.data?.reference || 'QA-NEW');
             const id = Number(res.data?.id || 0);
-            const prompt = buildQuickAgentPrompt({
-                reference,
-                title: title.trim(),
-                description: description.trim(),
-                severity,
-                url: window.location.href,
-                component: currentComponent,
-                targets: pickedTargets,
-                selectedErrors: resolvedSelectedErrors,
-            });
+            const prompt = canViewAgentTools
+                ? buildQuickAgentPrompt({
+                      reference,
+                      title: title.trim(),
+                      description: description.trim(),
+                      severity,
+                      url: window.location.href,
+                      component: currentComponent,
+                      targets: pickedTargets,
+                      selectedErrors: resolvedSelectedErrors,
+                  })
+                : null;
 
             setSubmittedReceipt({ id, reference, prompt });
             setTitle('');
@@ -1773,19 +1776,21 @@ export default function QaReporterHost({
                             <ClipboardList className="h-3.5 w-3.5 text-amber-400" />
                             <span>My Reports</span>
                         </button>
-                        <a
-                            href={config.triageUrl || '/_qa'}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={() => setMenuOpen(false)}
-                            className="m-0 flex w-full items-center justify-between rounded-xl bg-transparent px-2.5 py-2 font-medium text-zinc-100 no-underline hover:bg-white/10"
-                        >
-                            <span className="flex items-center gap-2">
-                                <Shield className="h-3.5 w-3.5 text-emerald-400" />
-                                <span>Open QA Board</span>
-                            </span>
-                            <ExternalLink className="h-3 w-3 opacity-60" />
-                        </a>
+                        {canViewAgentTools && (
+                            <a
+                                href={config.triageUrl || '/_qa'}
+                                target="_blank"
+                                rel="noreferrer"
+                                onClick={() => setMenuOpen(false)}
+                                className="m-0 flex w-full items-center justify-between rounded-xl bg-transparent px-2.5 py-2 font-medium text-zinc-100 no-underline hover:bg-white/10"
+                            >
+                                <span className="flex items-center gap-2">
+                                    <Shield className="h-3.5 w-3.5 text-emerald-400" />
+                                    <span>Open QA Board</span>
+                                </span>
+                                <ExternalLink className="h-3 w-3 opacity-60" />
+                            </a>
+                        )}
                     </div>
                 )}
 
@@ -1891,43 +1896,52 @@ export default function QaReporterHost({
                                     <span className="text-xs font-semibold text-emerald-300">
                                         Saved as {submittedReceipt.reference}
                                     </span>
-                                    <a
-                                        href={`${config.triageUrl || '/_qa'}?issue=${submittedReceipt.id}`}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="m-0 inline-flex items-center gap-1 bg-transparent p-0 text-[11px] font-semibold text-emerald-300 underline"
-                                    >
-                                        <span>QA Board</span>
-                                        <ExternalLink className="h-3 w-3" />
-                                    </a>
+                                    {canViewAgentTools && (
+                                        <a
+                                            href={`${config.triageUrl || '/_qa'}?issue=${submittedReceipt.id}`}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="m-0 inline-flex items-center gap-1 bg-transparent p-0 text-[11px] font-semibold text-emerald-300 underline"
+                                        >
+                                            <span>QA Board</span>
+                                            <ExternalLink className="h-3 w-3" />
+                                        </a>
+                                    )}
                                 </div>
                                 <p className="mt-1 text-[11px] text-zinc-300">
-                                    Copy the packet below for your coding agent or inspect it on the QA board.
+                                    {canViewAgentTools
+                                        ? 'Copy the packet below for your coding agent or inspect it on the QA board.'
+                                        : 'Thanks — your report has been received. You can check status anytime in My Reports.'}
                                 </p>
                             </div>
 
-                            <div className="rounded-xl border border-white/10 bg-zinc-900/90 p-2.5">
-                                <div className="mb-1.5 flex items-center justify-between">
-                                    <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
-                                        Agent Prompt
-                                    </span>
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            void navigator.clipboard?.writeText(submittedReceipt.prompt);
-                                            setCopiedPrompt(true);
-                                            window.setTimeout(() => setCopiedPrompt(false), 2000);
-                                        }}
-                                        className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[10px] font-semibold text-black hover:bg-zinc-200 cursor-pointer"
-                                    >
-                                        {copiedPrompt ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                                        <span>{copiedPrompt ? 'Copied' : 'Copy'}</span>
-                                    </button>
+                            {canViewAgentTools && submittedReceipt.prompt && (
+                                <div className="rounded-xl border border-white/10 bg-zinc-900/90 p-2.5">
+                                    <div className="mb-1.5 flex items-center justify-between">
+                                        <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                                            Agent Prompt
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (!submittedReceipt.prompt) {
+                                                    return;
+                                                }
+                                                void navigator.clipboard?.writeText(submittedReceipt.prompt);
+                                                setCopiedPrompt(true);
+                                                window.setTimeout(() => setCopiedPrompt(false), 2000);
+                                            }}
+                                            className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[10px] font-semibold text-black hover:bg-zinc-200 cursor-pointer"
+                                        >
+                                            {copiedPrompt ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                            <span>{copiedPrompt ? 'Copied' : 'Copy'}</span>
+                                        </button>
+                                    </div>
+                                    <pre className="qa-slim-scroll max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[10px] leading-relaxed text-zinc-300">
+                                        {submittedReceipt.prompt}
+                                    </pre>
                                 </div>
-                                <pre className="qa-slim-scroll max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[10px] leading-relaxed text-zinc-300">
-                                    {submittedReceipt.prompt}
-                                </pre>
-                            </div>
+                            )}
 
                             <div className="flex justify-end gap-2 pt-1">
                                 <button
