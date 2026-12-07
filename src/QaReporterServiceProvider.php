@@ -18,6 +18,7 @@ use SkillBloomer\QaReporter\Services\LaravelLogExcerptService;
 use SkillBloomer\QaReporter\Services\PayloadRedactor;
 use SkillBloomer\QaReporter\Services\QaAccessGate;
 use SkillBloomer\QaReporter\Services\QaReportService;
+use SkillBloomer\QaReporter\Services\SourceLocationResolver;
 
 class QaReporterServiceProvider extends ServiceProvider
 {
@@ -29,6 +30,7 @@ class QaReporterServiceProvider extends ServiceProvider
         $this->app->singleton(DeviceContextResolver::class);
         $this->app->singleton(LaravelLogExcerptService::class);
         $this->app->singleton(QaAccessGate::class);
+        $this->app->singleton(SourceLocationResolver::class);
         $this->app->singleton(QaReportService::class);
     }
 

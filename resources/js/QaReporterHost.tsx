@@ -10,13 +10,18 @@ import {
     Copy,
     Crosshair,
     ExternalLink,
+    EyeOff,
+    FileCode2,
+    Loader2,
     Lock,
+    MonitorPlay,
     Pencil,
     RotateCcw,
     Send,
     Shield,
     Square,
     Trash2,
+    Type,
     Undo2,
     Unlock,
     Upload,
@@ -37,7 +42,7 @@ import {
     peekElementHoverMeta,
     type PickedElementContext,
 } from './element-inspector';
-import { captureViewportPng, readImageFileAsDataUrl } from './screenshot';
+import { captureBrowserTabFrame, captureViewportPng, readImageFileAsDataUrl } from './screenshot';
 
 interface HostProps {
     config: QaReporterConfig;
@@ -46,8 +51,8 @@ interface HostProps {
     pageProps?: Record<string, unknown>;
 }
 
-type AnnotationTool = 'pen' | 'rect' | 'arrow';
-type AnnotationColor = '#ef4444' | '#f59e0b' | '#2563eb';
+type AnnotationTool = 'arrow' | 'rect' | 'text' | 'redact' | 'pen';
+type AnnotationColor = '#ef4444' | '#f59e0b' | '#2563eb' | '#10b981';
 
 const GUEST_STORAGE_KEY = 'qa_reporter_guest_identity';
 
@@ -71,6 +76,19 @@ function csrfTokenFromDom(): string {
     return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 }
 
+function guessEditorFileFromComponent(component?: string): string | null {
+    if (!component) {
+        return null;
+    }
+    if (component.startsWith('http/') || component.startsWith('blade:')) {
+        return 'resources/views/errors/shared.blade.php (or Blade template)';
+    }
+    if (component.startsWith('qa-reporter/')) {
+        return `packages/qa-reporter/resources/js/Qa${component.slice('qa-reporter/'.length)}.tsx`;
+    }
+    return `resources/js/pages/${component}.tsx`;
+}
+
 function buildQuickAgentPrompt(params: {
     reference: string;
     title: string;
@@ -81,19 +99,20 @@ function buildQuickAgentPrompt(params: {
     component?: string;
     element: PickedElementContext | null;
 }): string {
+    const editorFile = guessEditorFileFromComponent(params.component);
     const lines = [
         `# ${params.reference}: ${params.title}`,
         `- Severity: ${params.severity} | Category: ${params.category}`,
         `- URL: ${params.url}`,
     ];
-    if (params.component) {
-        lines.push(`- Inertia Component: ${params.component}`);
+    if (editorFile) {
+        lines.push(`- Editor Page File: ${editorFile}`);
     }
     if (params.description.trim()) {
         lines.push('', '## Description', params.description.trim());
     }
     if (params.element) {
-        lines.push('', '## Selected Element', '```text', formatReactGrabSnippet(params.element), '```');
+        lines.push('', '## Selected Target', '```text', formatReactGrabSnippet(params.element), '```');
     }
     const failedCalls = getCapturedNetworkCalls().filter((c) => !c.ok || (c.status ?? 0) >= 400);
     if (failedCalls.length > 0) {
@@ -103,7 +122,7 @@ function buildQuickAgentPrompt(params: {
     if (consoleErrors.length > 0) {
         lines.push('', '## Console Errors', '```json', JSON.stringify(consoleErrors.slice(-10), null, 2), '```');
     }
-    lines.push('', `> Run \`php artisan qa:show ${params.reference}\` or inspect via QA Reporter MCP for server logs & screenshot.`);
+    lines.push('', `> Run \`php artisan qa:show ${params.reference}\` or inspect via QA Reporter MCP for exact controller lines, logs & screenshot.`);
     return lines.join('\n');
 }
 
@@ -115,7 +134,7 @@ function drawCanvasArrow(
     toY: number,
     lineWidth: number,
 ): void {
-    const headLength = Math.max(14, lineWidth * 4);
+    const headLength = Math.max(16, lineWidth * 4.5);
     const angle = Math.atan2(toY - fromY, toX - fromX);
     ctx.beginPath();
     ctx.moveTo(fromX, fromY);
@@ -128,6 +147,57 @@ function drawCanvasArrow(
     ctx.moveTo(toX, toY);
     ctx.lineTo(toX - headLength * Math.cos(angle + Math.PI / 6), toY - headLength * Math.sin(angle + Math.PI / 6));
     ctx.stroke();
+}
+
+function drawCanvasCalloutText(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    canvasWidth: number,
+): void {
+    const fontSize = Math.max(15, Math.round(canvasWidth / 72));
+    ctx.font = `700 ${fontSize}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+    const metrics = ctx.measureText(text);
+    const padX = 12;
+    const boxW = metrics.width + padX * 2;
+    const boxH = fontSize + 14;
+    const clampedX = Math.max(8, Math.min(x, canvasWidth - boxW - 8));
+    const clampedY = Math.max(boxH + 8, y);
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.roundRect(clampedX, clampedY - boxH, boxW, boxH, 8);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, clampedX + padX, clampedY - boxH / 2);
+}
+
+function applyRedactBlock(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+): void {
+    if (w < 4 || h < 4) {
+        return;
+    }
+    const block = 14;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#1e293b';
+    for (let px = x; px < x + w; px += block * 2) {
+        for (let py = y; py < y + h; py += block * 2) {
+            ctx.fillRect(px, py, Math.min(block, x + w - px), Math.min(block, y + h - py));
+        }
+    }
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, h);
 }
 
 export default function QaReporterHost({
@@ -151,12 +221,19 @@ export default function QaReporterHost({
     const [pickedElement, setPickedElement] = useState<PickedElementContext | null>(null);
     const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
     const [rawScreenshotUrl, setRawScreenshotUrl] = useState<string | null>(null);
-    const [annotating, setAnnotating] = useState(false);
+
+    // Roomy Fullscreen Studio Annotator state
+    const [studioOpen, setStudioOpen] = useState(false);
+    const [studioDraftUrl, setStudioDraftUrl] = useState<string | null>(null);
     const [annotationTool, setAnnotationTool] = useState<AnnotationTool>('arrow');
     const [annotationColor, setAnnotationColor] = useState<AnnotationColor>('#ef4444');
     const [annotationHistory, setAnnotationHistory] = useState<string[]>([]);
+    const [pendingTextAnchor, setPendingTextAnchor] = useState<{ xPct: number; yPct: number; cx: number; cy: number } | null>(null);
+    const [calloutText, setCalloutText] = useState('');
+
     const [submitting, setSubmitting] = useState(false);
     const [capturingShot, setCapturingShot] = useState(false);
+    const [shotTimeoutNote, setShotTimeoutNote] = useState<string | null>(null);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [toastBanner, setToastBanner] = useState<string | null>(null);
     const [submittedReceipt, setSubmittedReceipt] = useState<{
@@ -166,7 +243,7 @@ export default function QaReporterHost({
     } | null>(null);
     const [copiedPrompt, setCopiedPrompt] = useState(false);
 
-    // 60fps imperative refs for picker highlight (zero React re-renders during mousemove)
+    // 60fps imperative refs for picker highlight
     const overlayBoxRef = useRef<HTMLDivElement | null>(null);
     const overlayBadgeRef = useRef<HTMLDivElement | null>(null);
     const badgeCompRef = useRef<HTMLSpanElement | null>(null);
@@ -177,6 +254,7 @@ export default function QaReporterHost({
     const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
     const frozenRef = useRef(false);
     const rafIdRef = useRef<number | null>(null);
+    const captureGenRef = useRef(0);
 
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const isDrawingRef = useRef(false);
@@ -206,10 +284,6 @@ export default function QaReporterHost({
         setActiveTargetLabel('');
     }, []);
 
-    /**
-     * Paints the bounding highlight box + smart floating badge directly on the GPU layer.
-     * Places the badge cleanly above/below small elements so text & icons are never obscured.
-     */
     const paintTargetOverlay = useCallback((element: Element | null) => {
         const boxEl = overlayBoxRef.current;
         const badgeEl = overlayBadgeRef.current;
@@ -294,31 +368,50 @@ export default function QaReporterHost({
         }
     }, [paintTargetOverlay]);
 
+    const triggerBackgroundScreenshot = useCallback(() => {
+        const gen = ++captureGenRef.current;
+        setCapturingShot(true);
+        setShotTimeoutNote(null);
+
+        window.requestAnimationFrame(() => {
+            void captureViewportPng().then((shot) => {
+                if (captureGenRef.current !== gen) {
+                    return;
+                }
+                setCapturingShot(false);
+                if (shot) {
+                    setScreenshotUrl(shot);
+                    setRawScreenshotUrl(shot);
+                    setStudioDraftUrl(shot);
+                } else {
+                    setShotTimeoutNote('Auto-capture skipped or timed out — paste (Ctrl+V), upload, or use Capture Tab.');
+                }
+            });
+        });
+    }, []);
+
+    /**
+     * Opens the modal SYNCHRONOUSLY before running screenshot capture so the UI
+     * NEVER hangs or feels frozen when clicking "Report Issue".
+     */
     const openReportModal = useCallback(
-        async (elementOverride?: PickedElementContext | null) => {
+        (elementOverride?: PickedElementContext | null) => {
             setMenuOpen(false);
             setIsPicking(false);
             setIsFrozen(false);
             hidePickerOverlay();
             setSubmittedReceipt(null);
             setErrorMsg(null);
-            setAnnotating(false);
+            setStudioOpen(false);
             setAnnotationHistory([]);
             if (elementOverride !== undefined) {
                 setPickedElement(elementOverride);
             }
 
-            setCapturingShot(true);
-            const shot = await captureViewportPng();
-            setCapturingShot(false);
-            if (shot) {
-                setScreenshotUrl(shot);
-                setRawScreenshotUrl(shot);
-            }
-
             setIsOpen(true);
+            triggerBackgroundScreenshot();
         },
-        [hidePickerOverlay],
+        [hidePickerOverlay, triggerBackgroundScreenshot],
     );
 
     const handleSelectHoveredTarget = useCallback(
@@ -335,7 +428,7 @@ export default function QaReporterHost({
                 return;
             }
 
-            void openReportModal(info);
+            openReportModal(info);
         },
         [hidePickerOverlay, openReportModal, showNotice],
     );
@@ -344,12 +437,19 @@ export default function QaReporterHost({
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.altKey && event.shiftKey && event.key.toLowerCase() === 'q') {
                 event.preventDefault();
-                void openReportModal();
+                openReportModal();
+                return;
+            }
+
+            if (studioOpen && event.key === 'Escape') {
+                event.preventDefault();
+                setPendingTextAnchor(null);
+                setStudioOpen(false);
                 return;
             }
 
             if (!isPicking) {
-                if (event.key === 'Escape' && (isOpen || menuOpen)) {
+                if (event.key === 'Escape' && (isOpen || menuOpen) && !studioOpen) {
                     event.preventDefault();
                     setMenuOpen(false);
                     setIsOpen(false);
@@ -401,7 +501,7 @@ export default function QaReporterHost({
 
         window.addEventListener('keydown', onKeyDown, true);
         return () => window.removeEventListener('keydown', onKeyDown, true);
-    }, [handleSelectHoveredTarget, hidePickerOverlay, isOpen, isPicking, menuOpen, openReportModal, stepTargetChild, stepTargetParent]);
+    }, [handleSelectHoveredTarget, hidePickerOverlay, isOpen, isPicking, menuOpen, openReportModal, stepTargetChild, stepTargetParent, studioOpen]);
 
     useEffect(() => {
         if (!isOpen) {
@@ -418,10 +518,13 @@ export default function QaReporterHost({
                     if (file) {
                         const dataUrl = await readImageFileAsDataUrl(file);
                         if (dataUrl) {
+                            captureGenRef.current++;
+                            setCapturingShot(false);
+                            setShotTimeoutNote(null);
                             setScreenshotUrl(dataUrl);
                             setRawScreenshotUrl(dataUrl);
+                            setStudioDraftUrl(dataUrl);
                             setAnnotationHistory([]);
-                            setAnnotating(false);
                             showNotice('Pasted screenshot from clipboard.');
                         }
                     }
@@ -499,10 +602,7 @@ export default function QaReporterHost({
             event.preventDefault();
             event.stopPropagation();
 
-            const chosen =
-                currentHoverElementRef.current ||
-                (rawTarget ? normalizeHoverTarget(rawTarget) : null);
-
+            const chosen = currentHoverElementRef.current || (rawTarget ? normalizeHoverTarget(rawTarget) : null);
             if (!chosen) {
                 return;
             }
@@ -546,11 +646,11 @@ export default function QaReporterHost({
     }, []);
 
     useEffect(() => {
-        if (!annotating || !screenshotUrl) {
+        if (!studioOpen || !studioDraftUrl) {
             return;
         }
-        drawImageToCanvas(screenshotUrl);
-    }, [annotating, drawImageToCanvas, screenshotUrl]);
+        drawImageToCanvas(studioDraftUrl);
+    }, [drawImageToCanvas, studioDraftUrl, studioOpen]);
 
     const canvasCoords = (event: React.MouseEvent<HTMLCanvasElement>) => {
         const canvas = canvasRef.current!;
@@ -558,6 +658,8 @@ export default function QaReporterHost({
         return {
             x: ((event.clientX - rect.left) / rect.width) * canvas.width,
             y: ((event.clientY - rect.top) / rect.height) * canvas.height,
+            xPct: ((event.clientX - rect.left) / rect.width) * 100,
+            yPct: ((event.clientY - rect.top) / rect.height) * 100,
         };
     };
 
@@ -567,17 +669,26 @@ export default function QaReporterHost({
         if (!canvas || !ctx) {
             return;
         }
-        if (screenshotUrl) {
-            setAnnotationHistory((prev) => [...prev.slice(-14), screenshotUrl]);
-        }
-        isDrawingRef.current = true;
+
         const pt = canvasCoords(event);
-        drawOriginRef.current = pt;
+
+        if (annotationTool === 'text') {
+            setPendingTextAnchor({ xPct: pt.xPct, yPct: pt.yPct, cx: pt.x, cy: pt.y });
+            setCalloutText('');
+            return;
+        }
+
+        if (studioDraftUrl) {
+            setAnnotationHistory((prev) => [...prev.slice(-14), studioDraftUrl]);
+        }
+
+        isDrawingRef.current = true;
+        drawOriginRef.current = { x: pt.x, y: pt.y };
         drawSnapshotRef.current = ctx.getImageData(0, 0, canvas.width, canvas.height);
 
         ctx.strokeStyle = annotationColor;
-        ctx.fillStyle = `${annotationColor}22`;
-        ctx.lineWidth = Math.max(3, Math.round(canvas.width / 300));
+        ctx.fillStyle = `${annotationColor}20`;
+        ctx.lineWidth = Math.max(3, Math.round(canvas.width / 320));
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
@@ -614,12 +725,26 @@ export default function QaReporterHost({
         if (annotationTool === 'rect') {
             const x = Math.min(origin.x, pt.x);
             const y = Math.min(origin.y, pt.y);
-            const w = Math.abs(pt.x - origin.x);
-            const h = Math.abs(pt.y - origin.y);
-            ctx.fillRect(x, y, w, h);
-            ctx.strokeRect(x, y, w, h);
+            ctx.fillRect(x, y, Math.abs(pt.x - origin.x), Math.abs(pt.y - origin.y));
+            ctx.strokeRect(x, y, Math.abs(pt.x - origin.x), Math.abs(pt.y - origin.y));
+        } else if (annotationTool === 'redact') {
+            const x = Math.min(origin.x, pt.x);
+            const y = Math.min(origin.y, pt.y);
+            applyRedactBlock(ctx, x, y, Math.abs(pt.x - origin.x), Math.abs(pt.y - origin.y));
         } else if (annotationTool === 'arrow') {
             drawCanvasArrow(ctx, origin.x, origin.y, pt.x, pt.y, ctx.lineWidth);
+        }
+    };
+
+    const commitStudioCanvasSnapshot = () => {
+        if (!canvasRef.current) {
+            return;
+        }
+        try {
+            const url = canvasRef.current.toDataURL('image/jpeg', 0.88);
+            setStudioDraftUrl(url);
+        } catch {
+            // Keep existing draft if canvas export fails.
         }
     };
 
@@ -630,24 +755,37 @@ export default function QaReporterHost({
         isDrawingRef.current = false;
         drawOriginRef.current = null;
         drawSnapshotRef.current = null;
-        try {
-            setScreenshotUrl(canvasRef.current.toDataURL('image/png'));
-        } catch {
-            // Keep existing screenshot if canvas export fails.
-        }
+        commitStudioCanvasSnapshot();
     };
 
-    const handleUndoAnnotation = () => {
+    const stampCalloutText = () => {
+        if (!pendingTextAnchor || !calloutText.trim() || !canvasRef.current) {
+            setPendingTextAnchor(null);
+            return;
+        }
+        const canvas = canvasRef.current;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+            return;
+        }
+        if (studioDraftUrl) {
+            setAnnotationHistory((prev) => [...prev.slice(-14), studioDraftUrl]);
+        }
+        drawCanvasCalloutText(ctx, pendingTextAnchor.cx, pendingTextAnchor.cy, calloutText.trim(), annotationColor, canvas.width);
+        commitStudioCanvasSnapshot();
+        setPendingTextAnchor(null);
+        setCalloutText('');
+    };
+
+    const handleUndoStudio = () => {
         setAnnotationHistory((prev) => {
             if (prev.length === 0) {
                 return prev;
             }
             const next = [...prev];
             const restored = next.pop()!;
-            setScreenshotUrl(restored);
-            if (annotating) {
-                drawImageToCanvas(restored);
-            }
+            setStudioDraftUrl(restored);
+            drawImageToCanvas(restored);
             return next;
         });
     };
@@ -659,12 +797,31 @@ export default function QaReporterHost({
         }
         const dataUrl = await readImageFileAsDataUrl(file);
         if (dataUrl) {
+            captureGenRef.current++;
+            setCapturingShot(false);
+            setShotTimeoutNote(null);
             setScreenshotUrl(dataUrl);
             setRawScreenshotUrl(dataUrl);
+            setStudioDraftUrl(dataUrl);
             setAnnotationHistory([]);
-            setAnnotating(false);
         }
         event.target.value = '';
+    };
+
+    const handleCaptureTabScreen = async () => {
+        setIsOpen(false);
+        const frame = await captureBrowserTabFrame();
+        setIsOpen(true);
+        if (frame) {
+            captureGenRef.current++;
+            setCapturingShot(false);
+            setShotTimeoutNote(null);
+            setScreenshotUrl(frame);
+            setRawScreenshotUrl(frame);
+            setStudioDraftUrl(frame);
+            setAnnotationHistory([]);
+            showNotice('Captured live tab screenshot.');
+        }
     };
 
     const handleSubmit = async (event: React.FormEvent) => {
@@ -739,7 +896,7 @@ export default function QaReporterHost({
             setTitle('');
             setDescription('');
             setPickedElement(null);
-            setAnnotating(false);
+            setStudioOpen(false);
             setAnnotationHistory([]);
         } catch (err: unknown) {
             const axiosErr = axios.isAxiosError(err) ? err : null;
@@ -756,6 +913,7 @@ export default function QaReporterHost({
     const recentErrors = getCapturedConsoleErrors();
     const failedCalls = recentNetwork.filter((c) => !c.ok || (c.status ?? 0) >= 400);
     const failedCount = failedCalls.length;
+    const guessedFile = guessEditorFileFromComponent(currentComponent);
 
     const prefillFromFailure = () => {
         const lastFailed = failedCalls[failedCalls.length - 1];
@@ -778,12 +936,12 @@ export default function QaReporterHost({
     return (
         <div data-qa-reporter-ignore="true" className="font-sans">
             {toastBanner && (
-                <div className="fixed bottom-20 right-4 z-[2147483640] rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground shadow-2xl">
+                <div className="fixed bottom-20 right-4 z-[2147483640] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 shadow-2xl">
                     {toastBanner}
                 </div>
             )}
 
-            {/* High-FPS Imperative Element Highlighter (Never obscures text or small buttons) */}
+            {/* High-FPS Imperative Element Highlighter */}
             <div
                 ref={overlayBoxRef}
                 data-qa-reporter-ignore="true"
@@ -893,8 +1051,8 @@ export default function QaReporterHost({
             {/* Floating Launcher Pill */}
             <div className="fixed bottom-4 right-4 z-[99990] flex flex-col items-end gap-2">
                 {menuOpen && (
-                    <div className="w-60 rounded-2xl border border-border bg-card p-2 shadow-2xl text-xs text-foreground">
-                        <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
+                    <div className="w-60 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141926] p-2 shadow-2xl text-xs text-slate-900 dark:text-slate-100">
+                        <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">
                             <span>QA · {config.environment || 'staging'}</span>
                             <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-600 dark:text-amber-400">
                                 DEV/QA
@@ -902,8 +1060,8 @@ export default function QaReporterHost({
                         </div>
                         <button
                             type="button"
-                            onClick={() => void openReportModal()}
-                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-muted cursor-pointer"
+                            onClick={() => openReportModal()}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                         >
                             <Camera className="h-3.5 w-3.5 text-rose-500" />
                             <span>Report Problem</span>
@@ -915,7 +1073,7 @@ export default function QaReporterHost({
                                 setIsFrozen(false);
                                 setIsPicking(true);
                             }}
-                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-muted cursor-pointer"
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                         >
                             <Crosshair className="h-3.5 w-3.5 text-blue-500" />
                             <span>Pick Element / Component</span>
@@ -925,7 +1083,7 @@ export default function QaReporterHost({
                             target="_blank"
                             rel="noreferrer"
                             onClick={() => setMenuOpen(false)}
-                            className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                            className="m-0 flex w-full items-center justify-between rounded-xl bg-transparent px-2.5 py-2 font-medium text-slate-700 dark:text-slate-200 no-underline hover:bg-slate-100 dark:hover:bg-slate-800"
                         >
                             <span className="flex items-center gap-2">
                                 <Shield className="h-3.5 w-3.5 text-emerald-500" />
@@ -936,12 +1094,12 @@ export default function QaReporterHost({
                     </div>
                 )}
 
-                <div className="flex items-center overflow-hidden rounded-full border border-border bg-foreground text-background shadow-xl">
+                <div className="flex items-center overflow-hidden rounded-full border border-slate-800 dark:border-slate-700 bg-slate-950 text-white shadow-xl">
                     <button
                         type="button"
-                        onClick={() => void openReportModal()}
+                        onClick={() => openReportModal()}
                         title="Report a Problem (Alt+Shift+Q)"
-                        className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold hover:opacity-85 transition-opacity cursor-pointer"
+                        className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
                     >
                         <Bug className="h-3.5 w-3.5 text-rose-400" />
                         <span className="hidden sm:inline">Report Issue</span>
@@ -951,7 +1109,7 @@ export default function QaReporterHost({
                             </span>
                         )}
                     </button>
-                    <div className="h-4 w-px bg-background/20" />
+                    <div className="h-4 w-px bg-white/15" />
                     <button
                         type="button"
                         onClick={() => {
@@ -960,27 +1118,27 @@ export default function QaReporterHost({
                             setIsPicking((prev) => !prev);
                         }}
                         title="Pick Element / React Component"
-                        className="px-2.5 py-2 hover:opacity-80 transition-opacity cursor-pointer"
+                        className="px-2.5 py-2 hover:bg-slate-800 transition-colors cursor-pointer"
                     >
-                        <Crosshair className={`h-3.5 w-3.5 ${isPicking ? 'text-blue-400' : ''}`} />
+                        <Crosshair className={`h-3.5 w-3.5 ${isPicking ? 'text-blue-400' : 'text-slate-300'}`} />
                     </button>
-                    <div className="h-4 w-px bg-background/20" />
+                    <div className="h-4 w-px bg-white/15" />
                     <button
                         type="button"
                         onClick={() => setMenuOpen((prev) => !prev)}
                         title="QA Menu"
-                        className="px-2.5 py-2 text-[11px] font-bold opacity-80 hover:opacity-100 transition-opacity cursor-pointer"
+                        className="px-2.5 py-2 text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
                     >
                         ···
                     </button>
                 </div>
             </div>
 
-            {/* Report Modal */}
+            {/* Report Modal (Opens Instantly!) */}
             {isOpen && (
-                <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/60 p-3 sm:p-4 backdrop-blur-xs">
-                    <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl">
-                        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+                <div className="fixed inset-0 z-[99998] flex items-center justify-center bg-black/60 p-3 sm:p-4 backdrop-blur-sm">
+                    <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141926] text-slate-900 dark:text-slate-100 shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
                             <div className="flex items-center gap-2.5">
                                 <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/10 text-rose-500">
                                     <Bug className="h-4 w-4" />
@@ -989,17 +1147,17 @@ export default function QaReporterHost({
                                     <h2 className="text-sm font-bold leading-tight">
                                         Report a Problem ({config.environment || 'staging'})
                                     </h2>
-                                    <p className="text-[11px] text-muted-foreground">
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                         {config.reporter
                                             ? `Submitting as ${config.reporter.name || config.reporter.email} (${config.reporter.role || config.reporter.guard})`
-                                            : 'Full telemetry, API logs & device metadata are attached automatically'}
+                                            : 'Editor file paths, API logs & device metadata are attached automatically'}
                                     </p>
                                 </div>
                             </div>
                             <button
                                 type="button"
                                 onClick={() => setIsOpen(false)}
-                                className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted cursor-pointer"
+                                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
                                 <X className="h-4 w-4" />
                             </button>
@@ -1009,27 +1167,27 @@ export default function QaReporterHost({
                             <div className="space-y-4 overflow-y-auto p-5">
                                 <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4">
                                     <div className="flex items-center justify-between gap-2">
-                                        <span className="text-sm font-bold text-emerald-600 dark:text-emerald-300">
+                                        <span className="text-sm font-bold text-emerald-700 dark:text-emerald-300">
                                             Saved as {submittedReceipt.reference}
                                         </span>
                                         <a
                                             href={`${config.triageUrl || '/_qa'}?issue=${submittedReceipt.id}`}
                                             target="_blank"
                                             rel="noreferrer"
-                                            className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-300 underline"
+                                            className="m-0 inline-flex items-center gap-1 bg-transparent p-0 text-xs font-semibold text-emerald-700 dark:text-emerald-300 underline"
                                         >
                                             <span>Open in QA Board</span>
                                             <ExternalLink className="h-3 w-3" />
                                         </a>
                                     </div>
-                                    <p className="mt-1 text-xs text-muted-foreground">
+                                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
                                         Copy this Markdown packet straight to an agent, or manage it from the QA Board / CLI / MCP.
                                     </p>
                                 </div>
 
-                                <div className="rounded-2xl border border-border bg-muted/40 p-3.5">
+                                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-3.5">
                                     <div className="mb-2 flex items-center justify-between">
-                                        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                                             Agent-Ready Markdown Packet
                                         </span>
                                         <button
@@ -1039,13 +1197,13 @@ export default function QaReporterHost({
                                                 setCopiedPrompt(true);
                                                 window.setTimeout(() => setCopiedPrompt(false), 2000);
                                             }}
-                                            className="inline-flex items-center gap-1 rounded-xl bg-foreground px-3 py-1.5 text-[11px] font-semibold text-background cursor-pointer"
+                                            className="inline-flex items-center gap-1 rounded-xl bg-slate-900 dark:bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
                                         >
                                             {copiedPrompt ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                                             <span>{copiedPrompt ? 'Copied!' : 'Copy Prompt'}</span>
                                         </button>
                                     </div>
-                                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">
+                                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-slate-700 dark:text-slate-300">
                                         {submittedReceipt.prompt}
                                     </pre>
                                 </div>
@@ -1054,14 +1212,14 @@ export default function QaReporterHost({
                                     <button
                                         type="button"
                                         onClick={() => setSubmittedReceipt(null)}
-                                        className="rounded-xl border border-border px-3.5 py-2 text-xs font-semibold hover:bg-muted cursor-pointer"
+                                        className="rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                     >
                                         Report Another
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => setIsOpen(false)}
-                                        className="rounded-xl bg-foreground px-4 py-2 text-xs font-semibold text-background cursor-pointer"
+                                        className="rounded-xl bg-slate-900 dark:bg-blue-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                                     >
                                         Done
                                     </button>
@@ -1078,7 +1236,7 @@ export default function QaReporterHost({
                                 {(failedCount > 0 || recentErrors.length > 0) && !title.trim() && (
                                     <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2">
                                         <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                                            Detected {failedCount} failed API call(s) & {recentErrors.length} console error(s) on this page.
+                                            Detected {failedCount} failed API call(s) & {recentErrors.length} console error(s).
                                         </span>
                                         <button
                                             type="button"
@@ -1091,24 +1249,25 @@ export default function QaReporterHost({
                                 )}
 
                                 <div className="space-y-1.5">
-                                    <label className="font-semibold text-foreground">Issue Summary *</label>
+                                    <label className="font-semibold">Issue Summary *</label>
                                     <input
                                         type="text"
                                         required
+                                        autoFocus
                                         value={title}
                                         onChange={(e) => setTitle(e.target.value)}
                                         placeholder="e.g. Export CSV button returns 500 on filtered dates"
-                                        className="w-full rounded-xl border border-input bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500/30"
+                                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500/30"
                                     />
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                     <div className="space-y-1.5">
-                                        <label className="font-semibold text-foreground">Severity</label>
+                                        <label className="font-semibold">Severity</label>
                                         <select
                                             value={severity}
                                             onChange={(e) => setSeverity(e.target.value as typeof severity)}
-                                            className="w-full rounded-xl border border-input bg-background px-3 py-2 text-xs"
+                                            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
                                         >
                                             <option value="critical">Critical (Blocker / 500)</option>
                                             <option value="high">High (Broken flow)</option>
@@ -1117,11 +1276,11 @@ export default function QaReporterHost({
                                         </select>
                                     </div>
                                     <div className="space-y-1.5">
-                                        <label className="font-semibold text-foreground">Category</label>
+                                        <label className="font-semibold">Category</label>
                                         <select
                                             value={category}
                                             onChange={(e) => setCategory(e.target.value as typeof category)}
-                                            className="w-full rounded-xl border border-input bg-background px-3 py-2 text-xs"
+                                            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
                                         >
                                             <option value="bug">Functional Bug</option>
                                             <option value="ui">UI / Layout / Dark Mode</option>
@@ -1137,43 +1296,46 @@ export default function QaReporterHost({
                                 {!config.reporter && (
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                         <div className="space-y-1.5">
-                                            <label className="font-semibold text-foreground">Your Name (optional)</label>
+                                            <label className="font-semibold">Your Name (optional)</label>
                                             <input
                                                 type="text"
                                                 value={guestName}
                                                 onChange={(e) => setGuestName(e.target.value)}
                                                 placeholder="Client / QA Name"
-                                                className="w-full rounded-xl border border-input bg-background px-3 py-2 text-xs"
+                                                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
                                             />
                                         </div>
                                         <div className="space-y-1.5">
-                                            <label className="font-semibold text-foreground">Your Email (optional)</label>
+                                            <label className="font-semibold">Your Email (optional)</label>
                                             <input
                                                 type="email"
                                                 value={guestEmail}
                                                 onChange={(e) => setGuestEmail(e.target.value)}
                                                 placeholder="tester@company.com"
-                                                className="w-full rounded-xl border border-input bg-background px-3 py-2 text-xs"
+                                                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
                                             />
                                         </div>
                                     </div>
                                 )}
 
                                 <div className="space-y-1.5">
-                                    <label className="font-semibold text-foreground">Steps / Expected vs Actual</label>
+                                    <label className="font-semibold">Steps / Expected vs Actual</label>
                                     <textarea
                                         rows={3}
                                         value={description}
                                         onChange={(e) => setDescription(e.target.value)}
                                         placeholder="What did you click, what happened, and what should happen instead?"
-                                        className="w-full rounded-xl border border-input bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500/30"
+                                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500/30"
                                     />
                                 </div>
 
-                                {/* Target Element Picker Badge */}
-                                <div className="rounded-2xl border border-border bg-muted/40 p-3.5">
+                                {/* Auto-Attached Code Files + Optional Pick Target */}
+                                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-3.5 space-y-2">
                                     <div className="flex items-center justify-between gap-2">
-                                        <span className="font-semibold text-foreground">Target Element / React Component</span>
+                                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                                            <FileCode2 className="h-3.5 w-3.5 text-blue-500" />
+                                            <span>Editor Code Context</span>
+                                        </span>
                                         <div className="flex items-center gap-2">
                                             <button
                                                 type="button"
@@ -1182,79 +1344,64 @@ export default function QaReporterHost({
                                                     setIsFrozen(false);
                                                     setIsPicking(true);
                                                 }}
-                                                className="inline-flex items-center gap-1 rounded-xl border border-border bg-card px-2.5 py-1 font-semibold hover:bg-muted cursor-pointer"
+                                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 font-semibold hover:bg-slate-100 cursor-pointer"
                                             >
                                                 <Crosshair className="h-3 w-3 text-blue-500" />
-                                                <span>{pickedElement ? 'Re-pick' : 'Pick Element'}</span>
+                                                <span>{pickedElement ? 'Re-pick Target' : 'Pick Target'}</span>
                                             </button>
                                             {pickedElement && (
                                                 <button
                                                     type="button"
                                                     onClick={() => setPickedElement(null)}
-                                                    className="text-muted-foreground hover:text-rose-500 cursor-pointer"
+                                                    className="text-slate-400 hover:text-rose-500 cursor-pointer"
                                                 >
                                                     <Trash2 className="h-3.5 w-3.5" />
                                                 </button>
                                             )}
                                         </div>
                                     </div>
-                                    {pickedElement ? (
-                                        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">
+                                    {guessedFile && (
+                                        <div className="rounded-lg border border-blue-500/20 bg-blue-500/5 px-2.5 py-1.5 font-mono text-[11px] text-blue-700 dark:text-blue-300">
+                                            Page: {guessedFile} (+ exact controller & matched component auto-resolved on submit)
+                                        </div>
+                                    )}
+                                    {pickedElement && (
+                                        <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-slate-600 dark:text-slate-400">
                                             {formatReactGrabSnippet(pickedElement)}
                                         </pre>
-                                    ) : (
-                                        <p className="mt-1 text-[11px] text-muted-foreground">
-                                            Click Pick Element to highlight any button, card, or icon (use ↑/↓ for parent containers).
-                                        </p>
                                     )}
                                 </div>
 
-                                {/* Screenshot + Upgraded Multi-Tool Annotator */}
-                                <div className="rounded-2xl border border-border bg-muted/40 p-3.5 space-y-2.5">
+                                {/* Non-Blocking Screenshot Preview + Studio Launcher */}
+                                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-3.5 space-y-2.5">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <span className="font-semibold text-foreground">
-                                            Screenshot {capturingShot ? '(Capturing...)' : '(or Ctrl+V paste)'}
-                                        </span>
+                                        <span className="font-semibold">Screenshot (or Ctrl+V paste)</span>
                                         <div className="flex flex-wrap items-center gap-1.5">
                                             {screenshotUrl && (
                                                 <button
                                                     type="button"
-                                                    onClick={() => setAnnotating((prev) => !prev)}
-                                                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 font-semibold cursor-pointer ${
-                                                        annotating
-                                                            ? 'border-rose-500 bg-rose-500 text-white'
-                                                            : 'border-border bg-card hover:bg-muted'
-                                                    }`}
+                                                    onClick={() => {
+                                                        setStudioDraftUrl(screenshotUrl);
+                                                        setAnnotationHistory([]);
+                                                        setPendingTextAnchor(null);
+                                                        setStudioOpen(true);
+                                                    }}
+                                                    className="inline-flex items-center gap-1 rounded-xl border border-blue-500/40 bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-500 cursor-pointer"
                                                 >
                                                     <Pencil className="h-3 w-3" />
-                                                    <span>{annotating ? 'Done Drawing' : 'Annotate'}</span>
+                                                    <span>Annotate Studio</span>
                                                 </button>
                                             )}
-                                            {annotationHistory.length > 0 && (
-                                                <button
-                                                    type="button"
-                                                    onClick={handleUndoAnnotation}
-                                                    className="inline-flex items-center gap-1 rounded-xl border border-border bg-card px-2 py-1 font-semibold hover:bg-muted cursor-pointer"
-                                                >
-                                                    <Undo2 className="h-3 w-3" />
-                                                    <span>Undo</span>
-                                                </button>
-                                            )}
-                                            {rawScreenshotUrl && screenshotUrl !== rawScreenshotUrl && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setScreenshotUrl(rawScreenshotUrl);
-                                                        setAnnotationHistory([]);
-                                                        setAnnotating(false);
-                                                    }}
-                                                    className="inline-flex items-center gap-1 rounded-xl border border-border bg-card px-2 py-1 font-semibold hover:bg-muted cursor-pointer"
-                                                >
-                                                    <RotateCcw className="h-3 w-3" />
-                                                    <span>Reset</span>
-                                                </button>
-                                            )}
-                                            <label className="inline-flex items-center gap-1 rounded-xl border border-border bg-card px-2 py-1 font-semibold hover:bg-muted cursor-pointer">
+                                            <button
+                                                type="button"
+                                                onClick={() => void handleCaptureTabScreen()}
+                                                title="Capture pixel-perfect live browser tab frame (works for video/canvas/iframes)"
+                                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 font-semibold hover:bg-slate-100 cursor-pointer"
+                                            >
+                                                <MonitorPlay className="h-3 w-3 text-emerald-500" />
+                                                <span>Capture Tab</span>
+                                            </button>
+                                            <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 font-semibold hover:bg-slate-100 cursor-pointer">
                                                 <Upload className="h-3 w-3" />
                                                 <span>Upload</span>
                                                 <input type="file" accept="image/*" className="hidden" onChange={handleFileUpload} />
@@ -1264,10 +1411,9 @@ export default function QaReporterHost({
                                                     type="button"
                                                     onClick={() => {
                                                         setScreenshotUrl(null);
-                                                        setAnnotationHistory([]);
-                                                        setAnnotating(false);
+                                                        setStudioDraftUrl(null);
                                                     }}
-                                                    className="text-muted-foreground hover:text-rose-500 cursor-pointer p-1"
+                                                    className="text-slate-400 hover:text-rose-500 cursor-pointer p-1"
                                                 >
                                                     <Trash2 className="h-3.5 w-3.5" />
                                                 </button>
@@ -1275,99 +1421,70 @@ export default function QaReporterHost({
                                         </div>
                                     </div>
 
-                                    {annotating && screenshotUrl && (
-                                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-2.5 py-1.5">
-                                            <div className="flex items-center gap-1">
-                                                {(
-                                                    [
-                                                        { id: 'arrow', label: 'Arrow', icon: ArrowUpRight },
-                                                        { id: 'rect', label: 'Box', icon: Square },
-                                                        { id: 'pen', label: 'Pen', icon: Pencil },
-                                                    ] as const
-                                                ).map((tool) => {
-                                                    const Icon = tool.icon;
-                                                    return (
-                                                        <button
-                                                            key={tool.id}
-                                                            type="button"
-                                                            onClick={() => setAnnotationTool(tool.id)}
-                                                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-                                                                annotationTool === tool.id
-                                                                    ? 'bg-foreground text-background'
-                                                                    : 'text-muted-foreground hover:bg-muted'
-                                                            }`}
-                                                        >
-                                                            <Icon className="h-3 w-3" />
-                                                            <span>{tool.label}</span>
-                                                        </button>
-                                                    );
-                                                })}
-                                            </div>
-                                            <div className="flex items-center gap-1.5">
-                                                {(['#ef4444', '#f59e0b', '#2563eb'] as const).map((color) => (
-                                                    <button
-                                                        key={color}
-                                                        type="button"
-                                                        onClick={() => setAnnotationColor(color)}
-                                                        style={{ backgroundColor: color }}
-                                                        className={`h-4 w-4 rounded-full cursor-pointer ${
-                                                            annotationColor === color ? 'ring-2 ring-offset-2 ring-foreground' : 'opacity-70'
-                                                        }`}
-                                                        title={`Use ${color}`}
-                                                    />
-                                                ))}
-                                            </div>
+                                    {capturingShot && (
+                                        <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2.5 text-[11px] text-slate-500">
+                                            <span className="inline-flex items-center gap-2">
+                                                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />
+                                                <span>Capturing page preview in background...</span>
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    captureGenRef.current++;
+                                                    setCapturingShot(false);
+                                                }}
+                                                className="text-rose-500 font-semibold hover:underline cursor-pointer"
+                                            >
+                                                Skip
+                                            </button>
                                         </div>
                                     )}
 
-                                    {screenshotUrl &&
-                                        (annotating ? (
-                                            <canvas
-                                                ref={canvasRef}
-                                                onMouseDown={startDraw}
-                                                onMouseMove={moveDraw}
-                                                onMouseUp={endDraw}
-                                                onMouseLeave={endDraw}
-                                                className="max-h-60 w-full cursor-crosshair rounded-xl border border-border object-contain bg-black/5"
-                                            />
-                                        ) : (
+                                    {shotTimeoutNote && !screenshotUrl && !capturingShot && (
+                                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                                            {shotTimeoutNote}
+                                        </div>
+                                    )}
+
+                                    {screenshotUrl && (
+                                        <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-black/5">
                                             <img
                                                 src={screenshotUrl}
                                                 alt="Captured QA viewport"
-                                                className="max-h-48 w-full rounded-xl border border-border object-contain bg-black/5"
+                                                className="h-auto max-h-48 w-full object-contain"
                                             />
-                                        ))}
+                                        </div>
+                                    )}
                                 </div>
 
-                                <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                                    <span className="rounded-lg bg-muted px-2 py-1">
-                                        Page: <strong className="text-foreground">{currentComponent || 'Page'}</strong>
+                                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                    <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">
+                                        Page: <strong className="text-slate-900 dark:text-slate-200">{currentComponent || 'Page'}</strong>
                                     </span>
-                                    <span className="rounded-lg bg-muted px-2 py-1">
-                                        API calls: <strong className="text-foreground">{recentNetwork.length}</strong>
+                                    <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">
+                                        API calls: <strong className="text-slate-900 dark:text-slate-200">{recentNetwork.length}</strong>
                                         {failedCount > 0 && <span className="text-rose-500"> ({failedCount} failed)</span>}
                                     </span>
-                                    <span className="rounded-lg bg-muted px-2 py-1">
+                                    <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">
                                         Console errors:{' '}
-                                        <strong className={recentErrors.length > 0 ? 'text-rose-500' : 'text-foreground'}>
+                                        <strong className={recentErrors.length > 0 ? 'text-rose-500' : 'text-slate-900 dark:text-slate-200'}>
                                             {recentErrors.length}
                                         </strong>
                                     </span>
-                                    <span className="rounded-lg bg-muted px-2 py-1">Laravel logs auto-attached</span>
                                 </div>
 
-                                <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
+                                <div className="flex items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-800 pt-3">
                                     <button
                                         type="button"
                                         onClick={() => setIsOpen(false)}
-                                        className="rounded-xl border border-border px-4 py-2 font-semibold hover:bg-muted cursor-pointer"
+                                        className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                     >
                                         Cancel
                                     </button>
                                     <button
                                         type="submit"
                                         disabled={submitting}
-                                        className="inline-flex items-center gap-1.5 rounded-xl bg-foreground px-4 py-2 font-semibold text-background hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 dark:bg-blue-600 px-4 py-2 font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
                                     >
                                         <Send className="h-3.5 w-3.5" />
                                         <span>{submitting ? 'Sending...' : 'Submit Issue'}</span>
@@ -1375,6 +1492,155 @@ export default function QaReporterHost({
                                 </div>
                             </form>
                         )}
+                    </div>
+                </div>
+            )}
+
+            {/* Roomy Fullscreen Screenshot Studio Annotator */}
+            {studioOpen && studioDraftUrl && (
+                <div className="fixed inset-0 z-[2147483645] flex flex-col bg-slate-950/95 text-white backdrop-blur">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-6">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            {(
+                                [
+                                    { id: 'arrow', label: 'Arrow', icon: ArrowUpRight },
+                                    { id: 'rect', label: 'Box', icon: Square },
+                                    { id: 'text', label: 'Text Callout', icon: Type },
+                                    { id: 'redact', label: 'Blur / Hide', icon: EyeOff },
+                                    { id: 'pen', label: 'Pen', icon: Pencil },
+                                ] as const
+                            ).map((tool) => {
+                                const Icon = tool.icon;
+                                return (
+                                    <button
+                                        key={tool.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setPendingTextAnchor(null);
+                                            setAnnotationTool(tool.id);
+                                        }}
+                                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                                            annotationTool === tool.id
+                                                ? 'bg-blue-600 text-white shadow'
+                                                : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                                        }`}
+                                    >
+                                        <Icon className="h-3.5 w-3.5" />
+                                        <span>{tool.label}</span>
+                                    </button>
+                                );
+                            })}
+
+                            <div className="mx-2 flex items-center gap-1.5 border-l border-white/15 pl-3">
+                                {(['#ef4444', '#f59e0b', '#2563eb', '#10b981'] as const).map((color) => (
+                                    <button
+                                        key={color}
+                                        type="button"
+                                        onClick={() => setAnnotationColor(color)}
+                                        style={{ backgroundColor: color }}
+                                        className={`h-5 w-5 rounded-full cursor-pointer ${
+                                            annotationColor === color ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-950' : 'opacity-75'
+                                        }`}
+                                    />
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            {annotationHistory.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={handleUndoStudio}
+                                    className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold hover:bg-white/20 cursor-pointer"
+                                >
+                                    <Undo2 className="h-3.5 w-3.5" />
+                                    <span>Undo</span>
+                                </button>
+                            )}
+                            {rawScreenshotUrl && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setStudioDraftUrl(rawScreenshotUrl);
+                                        setAnnotationHistory([]);
+                                        setPendingTextAnchor(null);
+                                        drawImageToCanvas(rawScreenshotUrl);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold hover:bg-white/20 cursor-pointer"
+                                >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                    <span>Reset</span>
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setStudioOpen(false)}
+                                className="rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold hover:bg-white/20 cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (studioDraftUrl) {
+                                        setScreenshotUrl(studioDraftUrl);
+                                    }
+                                    setStudioOpen(false);
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                            >
+                                <Check className="h-3.5 w-3.5" />
+                                <span>Apply Annotation</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="relative flex flex-1 items-center justify-center overflow-auto p-4 sm:p-6">
+                        <div className="relative inline-block max-h-full max-w-full">
+                            <canvas
+                                ref={canvasRef}
+                                onMouseDown={startDraw}
+                                onMouseMove={moveDraw}
+                                onMouseUp={endDraw}
+                                onMouseLeave={endDraw}
+                                className="max-h-[82vh] max-w-[94vw] cursor-crosshair rounded-xl border border-white/15 shadow-2xl"
+                            />
+
+                            {pendingTextAnchor && (
+                                <div
+                                    style={{
+                                        left: `${Math.min(Math.max(pendingTextAnchor.xPct, 5), 78)}%`,
+                                        top: `${Math.min(Math.max(pendingTextAnchor.yPct, 5), 88)}%`,
+                                    }}
+                                    className="absolute z-10 flex items-center gap-1.5 rounded-xl border border-white/20 bg-slate-900 p-1.5 shadow-2xl"
+                                >
+                                    <input
+                                        type="text"
+                                        autoFocus
+                                        value={calloutText}
+                                        onChange={(e) => setCalloutText(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                stampCalloutText();
+                                            } else if (e.key === 'Escape') {
+                                                e.preventDefault();
+                                                setPendingTextAnchor(null);
+                                            }
+                                        }}
+                                        placeholder="Type callout label..."
+                                        className="w-44 rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-white outline-none"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={stampCalloutText}
+                                        className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                                    >
+                                        Stamp
+                                    </button>
+                                </div>
+                            )}
+                        </div>
                     </div>
                 </div>
             )}

@@ -1,28 +1,49 @@
 /**
- * Captures the current visible DOM cleanly using modern-screenshot (loaded lazily
- * only in active dev/staging QA sessions) and reads pasted/uploaded image files.
+ * Non-blocking, timeout-guarded viewport screenshot capture + clipboard/screen-tab helpers.
+ * Uses JPEG scale=1 by default so high-DPI pages capture in <500ms without freezing the tab
+ * or hitting large POST payload limits.
  */
+const CAPTURE_TIMEOUT_MS = 3500;
+
+const IGNORED_TAGS = new Set(['SCRIPT', 'NOSCRIPT', 'IFRAME', 'VIDEO', 'AUDIO']);
+
 export async function captureViewportPng(): Promise<string | null> {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
         return null;
     }
 
     try {
-        const { domToPng } = await import('modern-screenshot');
-        const target = document.documentElement;
-        const scale = Math.min(window.devicePixelRatio || 1, 1.5);
+        const { domToJpeg } = await import('modern-screenshot');
+        const target = document.body || document.documentElement;
 
-        const dataUrl = await domToPng(target, {
-            scale,
-            quality: 0.92,
+        const capturePromise = domToJpeg(target, {
+            scale: 1,
+            quality: 0.84,
+            timeout: 2800,
             width: window.innerWidth,
             height: window.innerHeight,
+            backgroundColor: window.getComputedStyle(document.body).backgroundColor || '#ffffff',
             style: {
                 transform: `translate(${-window.scrollX}px, ${-window.scrollY}px)`,
+            },
+            fetch: {
+                requestInit: {
+                    cache: 'force-cache',
+                },
             },
             filter: (node) => {
                 if (node instanceof Element) {
                     if (node.closest('[data-qa-reporter-ignore="true"]')) {
+                        return false;
+                    }
+                    if (IGNORED_TAGS.has(node.tagName)) {
+                        return false;
+                    }
+                    if (
+                        node.tagName === 'LINK' &&
+                        node.getAttribute('rel') === 'stylesheet' &&
+                        /fonts\.googleapis|cdnfonts|use\.typekit/i.test(node.getAttribute('href') || '')
+                    ) {
                         return false;
                     }
                 }
@@ -30,9 +51,50 @@ export async function captureViewportPng(): Promise<string | null> {
             },
         });
 
+        const timeoutPromise = new Promise<null>((resolve) => {
+            window.setTimeout(() => resolve(null), CAPTURE_TIMEOUT_MS);
+        });
+
+        const dataUrl = await Promise.race([capturePromise, timeoutPromise]);
+
         return typeof dataUrl === 'string' && dataUrl.startsWith('data:image/') ? dataUrl : null;
     } catch (error) {
         console.warn('[QA Reporter] Screenshot capture fallback triggered:', error);
+        return null;
+    }
+}
+
+export async function captureBrowserTabFrame(): Promise<string | null> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
+        return null;
+    }
+
+    try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: false,
+        });
+
+        const video = document.createElement('video');
+        video.srcObject = stream;
+        video.muted = true;
+        await video.play();
+
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.min(video.videoWidth || window.innerWidth, 1920);
+        canvas.height = Math.round(
+            canvas.width * ((video.videoHeight || window.innerHeight) / (video.videoWidth || window.innerWidth)),
+        );
+
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        stream.getTracks().forEach((t) => t.stop());
+
+        return canvas.toDataURL('image/jpeg', 0.86);
+    } catch {
         return null;
     }
 }

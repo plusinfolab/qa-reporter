@@ -174,6 +174,36 @@ class QaIssueReport extends Model
             $lines[] = $this->description;
         }
 
+        $sourceContext = is_array($this->page_state) && is_array($this->page_state['source_context'] ?? null)
+            ? $this->page_state['source_context']
+            : [];
+        if ($sourceContext !== []) {
+            $lines[] = '';
+            $lines[] = '## Editor Source Files & Code Locations';
+            if (! empty($sourceContext['debug_source'])) {
+                $lines[] = '- **Exact JSX Debug Source:** `'.$sourceContext['debug_source'].'`';
+            }
+            if (! empty($sourceContext['matched_component']['file'])) {
+                $matched = $sourceContext['matched_component'];
+                $lines[] = '- **Pinpointed Component File:** `'.$matched['file'].':'.$matched['line'].'` (matched by '.$matched['matched_by'].')';
+            }
+            if (! empty($sourceContext['frontend_page'])) {
+                $lines[] = '- **Frontend Page Entry:** `'.$sourceContext['frontend_page'].'`';
+            }
+            if (! empty($sourceContext['frontend_layout'])) {
+                $lines[] = '- **Frontend Layout:** `'.$sourceContext['frontend_layout'].'`';
+            }
+            if (! empty($sourceContext['backend_controller']['file'])) {
+                $ctrl = $sourceContext['backend_controller'];
+                $lines[] = '- **Backend Controller:** `'.$ctrl['file'].':'.$ctrl['start_line'].'-'.$ctrl['end_line'].'` (`'.$ctrl['action'].'`)';
+            }
+            if (! empty($sourceContext['matched_component']['snippet'])) {
+                $lines[] = '```tsx';
+                $lines[] = $sourceContext['matched_component']['snippet'];
+                $lines[] = '```';
+            }
+        }
+
         if (! empty($this->element_context)) {
             $lines[] = '';
             $lines[] = '## Target Element & Component Stack';

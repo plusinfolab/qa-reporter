@@ -19,15 +19,6 @@ class QaTriageController extends Controller
 
     public function index(Request $request): InertiaResponse
     {
-        $filters = [
-            'status' => (string) $request->query('status', 'open'),
-            'severity' => (string) $request->query('severity', 'all'),
-            'category' => (string) $request->query('category', 'all'),
-            'search' => (string) $request->query('search', ''),
-        ];
-
-        $reports = $this->service->paginate($filters, 20);
-
         $counts = [
             'all' => QaIssueReport::query()->count(),
             'open' => QaIssueReport::query()->where('status', QaIssueReport::STATUS_OPEN)->count(),
@@ -40,6 +31,17 @@ class QaTriageController extends Controller
                 ->whereIn('severity', ['critical', 'high'])
                 ->count(),
         ];
+
+        $defaultStatus = ($counts['open'] === 0 && $counts['all'] > 0) ? 'all' : 'open';
+
+        $filters = [
+            'status' => (string) $request->query('status', $defaultStatus),
+            'severity' => (string) $request->query('severity', 'all'),
+            'category' => (string) $request->query('category', 'all'),
+            'search' => (string) $request->query('search', ''),
+        ];
+
+        $reports = $this->service->paginate($filters, 20);
 
         $selected = null;
         $selectedId = $request->query('issue');

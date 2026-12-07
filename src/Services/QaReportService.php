@@ -20,6 +20,7 @@ class QaReportService
         private readonly DeviceContextResolver $deviceResolver,
         private readonly PayloadRedactor $redactor,
         private readonly LaravelLogExcerptService $logExtractor,
+        private readonly SourceLocationResolver $sourceResolver,
     ) {}
 
     /**
@@ -47,6 +48,16 @@ class QaReportService
         $reporterName = $reporter['name'] ?? (! empty($data['reporter_name']) ? (string) $data['reporter_name'] : 'Guest Reporter');
         $reporterEmail = $reporter['email'] ?? (! empty($data['reporter_email']) ? (string) $data['reporter_email'] : null);
 
+        $elementContext = $this->redactor->redactArray((array) ($data['element_context'] ?? []));
+        $pageState = $this->redactor->redactArray((array) ($data['page_state'] ?? []));
+        $sourceContext = $this->sourceResolver->resolve(
+            (string) $data['page_url'],
+            isset($data['route_name']) ? (string) $data['route_name'] : null,
+            isset($data['inertia_component']) ? (string) $data['inertia_component'] : null,
+            $elementContext,
+        );
+        $pageState['source_context'] = $sourceContext;
+
         $report = QaIssueReport::query()->create([
             'title' => trim((string) $data['title']),
             'description' => isset($data['description']) ? trim((string) $data['description']) : null,
@@ -67,8 +78,8 @@ class QaReportService
             'reporter_ip' => $device['ip'],
             'device_summary' => $device['summary'],
             'device_context' => $device['context'],
-            'element_context' => $this->redactor->redactArray((array) ($data['element_context'] ?? [])),
-            'page_state' => $this->redactor->redactArray((array) ($data['page_state'] ?? [])),
+            'element_context' => $elementContext,
+            'page_state' => $pageState,
             'console_errors' => $this->redactor->redactArray((array) ($data['console_errors'] ?? [])),
             'network_calls' => $networkCalls,
             'server_log_excerpt' => $this->logExtractor->capture($primaryRequestId, $requestIds),

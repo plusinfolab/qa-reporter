@@ -251,6 +251,40 @@ export default function QaTriageConsole({
         setIsDark(document.documentElement.classList.contains('dark'));
     }, []);
 
+    // Keep client state synchronized whenever Inertia props reload or filters change.
+    useEffect(() => {
+        setReportList(reports.data);
+    }, [reports]);
+
+    useEffect(() => {
+        setCounts(initialCounts);
+    }, [initialCounts]);
+
+    useEffect(() => {
+        if (initialSelected) {
+            setSelectedBundle(initialSelected);
+            setEditStatus(initialSelected.report.status);
+            setAssignedTo(initialSelected.report.assigned_to || '');
+            setResolutionCommit(initialSelected.report.resolution_commit || '');
+            setResolutionNotes(initialSelected.report.resolution_notes || '');
+        } else {
+            setSelectedBundle(null);
+        }
+    }, [initialSelected]);
+
+    useEffect(() => {
+        setSearchInput(filters.search || '');
+    }, [filters.search]);
+
+    // Auto-refresh queue when developer switches back to the QA Board tab.
+    useEffect(() => {
+        const onFocus = () => {
+            router.reload({ only: ['reports', 'counts', 'selected'] });
+        };
+        window.addEventListener('focus', onFocus);
+        return () => window.removeEventListener('focus', onFocus);
+    }, []);
+
     useEffect(() => {
         if (!lightboxOpen && !showMcpHelp) {
             return;
@@ -924,11 +958,16 @@ export default function QaTriageConsole({
                                                 { id: 'overview', label: 'Overview & Screenshot', icon: Layers },
                                                 {
                                                     id: 'element',
-                                                    label: 'Element & React Stack',
-                                                    icon: Crosshair,
-                                                    badge: selectedReport.element_context?.react_components?.[0]
-                                                        ? `<${selectedReport.element_context.react_components[0]}>`
-                                                        : null,
+                                                    label: 'Code Files & Target',
+                                                    icon: Code2,
+                                                    badge:
+                                                        (selectedReport.page_state as { source_context?: { matched_component?: { file?: string }; frontend_page?: string } } | null)
+                                                            ?.source_context?.matched_component?.file?.split('/').pop() ||
+                                                        (selectedReport.page_state as { source_context?: { frontend_page?: string } } | null)
+                                                            ?.source_context?.frontend_page?.split('/').pop() ||
+                                                        (selectedReport.element_context?.react_components?.[0]
+                                                            ? `<${selectedReport.element_context.react_components[0]}>`
+                                                            : null),
                                                 },
                                                 {
                                                     id: 'network',
@@ -983,6 +1022,75 @@ export default function QaTriageConsole({
                                     {/* Tab Panel: Overview & Screenshot + Status Form */}
                                     {activeTab === 'overview' && (
                                         <div className="space-y-4">
+                                            {(() => {
+                                                const srcCtx = (selectedReport.page_state as {
+                                                    source_context?: {
+                                                        frontend_page?: string | null;
+                                                        frontend_layout?: string | null;
+                                                        debug_source?: string | null;
+                                                        matched_component?: { file: string; line: number; matched_by: string; snippet: string } | null;
+                                                        backend_controller?: { file: string; start_line: number; end_line: number; action: string } | null;
+                                                    };
+                                                } | null)?.source_context;
+                                                if (!srcCtx || (!srcCtx.frontend_page && !srcCtx.backend_controller && !srcCtx.matched_component)) {
+                                                    return null;
+                                                }
+                                                const primaryCode = srcCtx.debug_source
+                                                    || (srcCtx.matched_component ? `${srcCtx.matched_component.file}:${srcCtx.matched_component.line}` : srcCtx.frontend_page);
+                                                return (
+                                                    <div className="rounded-2xl border border-blue-500/25 bg-blue-50/50 p-4 shadow-sm dark:border-blue-500/20 dark:bg-blue-950/20 space-y-2">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <h3 className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
+                                                                Editor Source Files & Code Locations
+                                                            </h3>
+                                                            {primaryCode && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => copyText('primary-code', primaryCode)}
+                                                                    className="inline-flex items-center gap-1 rounded-xl border border-blue-500/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 dark:bg-slate-900 dark:text-blue-300 cursor-pointer"
+                                                                >
+                                                                    {copiedKey === 'primary-code' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                                                    <span>Copy Primary File</span>
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                        <div className="grid grid-cols-1 gap-2 text-xs font-mono sm:grid-cols-2">
+                                                            {srcCtx.matched_component && (
+                                                                <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                                                                    <div className="font-sans text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400">
+                                                                        Pinpointed Component
+                                                                    </div>
+                                                                    <div className="mt-0.5 truncate font-semibold text-slate-900 dark:text-white">
+                                                                        {srcCtx.matched_component.file}:{srcCtx.matched_component.line}
+                                                                    </div>
+                                                                </div>
+                                                            )}
+                                                            {srcCtx.frontend_page && (
+                                                                <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                                                                    <div className="font-sans text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                                                                        Frontend Page Entry
+                                                                    </div>
+                                                                    <div className="mt-0.5 truncate text-slate-900 dark:text-white">
+                                                                        {srcCtx.frontend_page}
+                                                                    </div>
+                                                                </div>
+                                                            )}
+                                                            {srcCtx.backend_controller && (
+                                                                <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900 sm:col-span-2">
+                                                                    <div className="font-sans text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                                                                        Backend Controller Method
+                                                                    </div>
+                                                                    <div className="mt-0.5 truncate text-slate-900 dark:text-white">
+                                                                        {srcCtx.backend_controller.file}:{srcCtx.backend_controller.start_line}-{srcCtx.backend_controller.end_line}{' '}
+                                                                        <span className="text-slate-500">({srcCtx.backend_controller.action})</span>
+                                                                    </div>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })()}
+
                                             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
                                                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                                                     Description & Reproduction Notes
@@ -1112,9 +1220,68 @@ export default function QaTriageConsole({
                                         </div>
                                     )}
 
-                                    {/* Tab Panel: Picked Element & React Fiber Tree */}
+                                    {/* Tab Panel: Code Files, Line Matches & Element Target */}
                                     {activeTab === 'element' && (
-                                        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926] space-y-4">
+                                        <div className="space-y-4">
+                                            {(() => {
+                                                const srcCtx = (selectedReport.page_state as {
+                                                    source_context?: {
+                                                        frontend_page?: string | null;
+                                                        frontend_layout?: string | null;
+                                                        debug_source?: string | null;
+                                                        matched_component?: { file: string; line: number; matched_by: string; snippet: string } | null;
+                                                        candidate_components?: string[];
+                                                        backend_controller?: { file: string; start_line: number; end_line: number; action: string } | null;
+                                                        form_requests?: string[];
+                                                    };
+                                                } | null)?.source_context;
+                                                if (!srcCtx) {
+                                                    return null;
+                                                }
+                                                return (
+                                                    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926] space-y-4">
+                                                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                            Resolved Editor Source Paths
+                                                        </h3>
+                                                        {srcCtx.matched_component && (
+                                                            <div className="space-y-2">
+                                                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                                                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                                                        {srcCtx.matched_component.file}:{srcCtx.matched_component.line}
+                                                                    </span>
+                                                                    <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                                                                        Matched via {srcCtx.matched_component.matched_by}
+                                                                    </span>
+                                                                </div>
+                                                                <pre className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950 p-3.5 font-mono text-[11px] text-slate-100">
+                                                                    {srcCtx.matched_component.snippet}
+                                                                </pre>
+                                                            </div>
+                                                        )}
+                                                        {srcCtx.candidate_components && srcCtx.candidate_components.length > 0 && (
+                                                            <div>
+                                                                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                                    Imported Page Components
+                                                                </div>
+                                                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                                                    {srcCtx.candidate_components.map((filePath) => (
+                                                                        <button
+                                                                            key={filePath}
+                                                                            type="button"
+                                                                            onClick={() => copyText(filePath, filePath)}
+                                                                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                                                                        >
+                                                                            {filePath}
+                                                                        </button>
+                                                                    ))}
+                                                                </div>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })()}
+
+                                            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926] space-y-4">
                                             {!selectedReport.element_context || Object.keys(selectedReport.element_context).length === 0 ? (
                                                 <p className="text-sm text-slate-500 dark:text-slate-400">
                                                     No specific DOM element was picked for this report (general page report).
@@ -1179,6 +1346,7 @@ export default function QaTriageConsole({
                                                     </div>
                                                 </>
                                             )}
+                                            </div>
                                         </div>
                                     )}
 
