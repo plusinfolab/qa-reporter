@@ -1,0 +1,34 @@
+<?php
+
+use Illuminate\Support\Facades\Route;
+use SkillBloomer\QaReporter\Http\Controllers\QaAuthController;
+use SkillBloomer\QaReporter\Http\Controllers\QaReportController;
+use SkillBloomer\QaReporter\Http\Controllers\QaTriageController;
+use SkillBloomer\QaReporter\Http\Middleware\EnsureQaEnabled;
+use SkillBloomer\QaReporter\Http\Middleware\EnsureQaTriageAccess;
+
+$prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');
+$rateLimit = max(3, (int) config('qa-reporter.submit_per_minute', 15));
+
+Route::middleware([EnsureQaEnabled::class, 'web'])
+    ->prefix($prefix)
+    ->as('qa-reporter.')
+    ->group(function () use ($rateLimit): void {
+        Route::get('login', [QaAuthController::class, 'showLogin'])->name('login');
+        Route::post('login', [QaAuthController::class, 'authenticate'])->middleware('throttle:10,1')->name('login.post');
+        Route::post('logout', [QaAuthController::class, 'logout'])->name('logout');
+
+        Route::post('reports', [QaReportController::class, 'store'])
+            ->middleware('throttle:'.$rateLimit.',1')
+            ->name('reports.store');
+
+        Route::middleware(EnsureQaTriageAccess::class)->group(function (): void {
+            Route::get('/', [QaTriageController::class, 'index'])->name('triage');
+            Route::get('reports', fn () => redirect()->route('qa-reporter.triage'))->name('reports.legacy');
+            Route::get('api/reports', [QaReportController::class, 'index'])->name('api.reports.index');
+            Route::get('api/reports/{reportId}', [QaReportController::class, 'show'])->whereNumber('reportId')->name('api.reports.show');
+            Route::patch('api/reports/{reportId}', [QaReportController::class, 'update'])->whereNumber('reportId')->name('api.reports.update');
+            Route::get('reports/{reportId}/prompt', [QaReportController::class, 'prompt'])->whereNumber('reportId')->name('reports.prompt');
+            Route::get('reports/{reportId}/screenshot', [QaReportController::class, 'screenshot'])->whereNumber('reportId')->name('reports.screenshot');
+        });
+    });

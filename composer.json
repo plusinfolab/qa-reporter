@@ -1,0 +1,23 @@
+{
+    "name": "skillbloomer/qa-reporter",
+    "version": "1.0.0",
+    "description": "Self-hosted QA & bug reporting toolkit for Laravel + Inertia/React apps with DOM/React Fiber picking, telemetry capture, correlated backend logs, accountability audit trail, and MCP/CLI agent triage.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "illuminate/support": "^11.0|^12.0|^13.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "SkillBloomer\\QaReporter\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "SkillBloomer\\QaReporter\\QaReporterServiceProvider"
+            ]
+        }
+    }
+}

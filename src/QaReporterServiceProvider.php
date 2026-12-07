@@ -1,0 +1,71 @@
+<?php
+
+namespace SkillBloomer\QaReporter;
+
+use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Support\ServiceProvider;
+use Laravel\Mcp\Facades\Mcp;
+use SkillBloomer\QaReporter\Console\Commands\QaListCommand;
+use SkillBloomer\QaReporter\Console\Commands\QaResolveCommand;
+use SkillBloomer\QaReporter\Console\Commands\QaShowCommand;
+use SkillBloomer\QaReporter\Http\Middleware\AttachQaRequestContext;
+use SkillBloomer\QaReporter\Http\Middleware\EnsureQaEnabled;
+use SkillBloomer\QaReporter\Http\Middleware\EnsureQaTriageAccess;
+use SkillBloomer\QaReporter\Mcp\QaReporterMcpServer;
+use SkillBloomer\QaReporter\Services\DeviceContextResolver;
+use SkillBloomer\QaReporter\Services\LaravelLogExcerptService;
+use SkillBloomer\QaReporter\Services\PayloadRedactor;
+use SkillBloomer\QaReporter\Services\QaAccessGate;
+use SkillBloomer\QaReporter\Services\QaReportService;
+
+class QaReporterServiceProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        $this->mergeConfigFrom(__DIR__.'/../config/qa-reporter.php', 'qa-reporter');
+
+        $this->app->singleton(PayloadRedactor::class);
+        $this->app->singleton(DeviceContextResolver::class);
+        $this->app->singleton(LaravelLogExcerptService::class);
+        $this->app->singleton(QaAccessGate::class);
+        $this->app->singleton(QaReportService::class);
+    }
+
+    public function boot(): void
+    {
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        $this->loadViewsFrom(__DIR__.'/../resources/views', 'qa-reporter');
+
+        if ($this->app->runningInConsole()) {
+            $this->publishes([
+                __DIR__.'/../config/qa-reporter.php' => config_path('qa-reporter.php'),
+            ], 'qa-reporter-config');
+
+            $this->commands([
+                QaListCommand::class,
+                QaShowCommand::class,
+                QaResolveCommand::class,
+            ]);
+        }
+
+        if (class_exists(Mcp::class)) {
+            Mcp::local('qa-reporter', QaReporterMcpServer::class);
+        }
+
+        $this->loadRoutesFrom(__DIR__.'/../routes/web.php');
+
+        if (class_exists(Mcp::class)) {
+            $prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');
+            Mcp::web('/'.$prefix.'/mcp', QaReporterMcpServer::class)
+                ->middleware([EnsureQaEnabled::class, EnsureQaTriageAccess::class]);
+        }
+
+        $kernel = $this->app->make(Kernel::class);
+        if (method_exists($kernel, 'prependToMiddlewarePriority')) {
+            $kernel->prependToMiddlewarePriority(EnsureQaEnabled::class);
+        }
+        if (method_exists($kernel, 'pushMiddleware')) {
+            $kernel->pushMiddleware(AttachQaRequestContext::class);
+        }
+    }
+}

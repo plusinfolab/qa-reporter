@@ -1,0 +1,225 @@
+<?php
+
+namespace SkillBloomer\QaReporter\Models;
+
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class QaIssueReport extends Model
+{
+    public const STATUS_OPEN = 'open';
+
+    public const STATUS_IN_PROGRESS = 'in_progress';
+
+    public const STATUS_RESOLVED = 'resolved';
+
+    public const STATUS_VERIFIED = 'verified';
+
+    public const STATUS_WONT_FIX = 'wont_fix';
+
+    public const STATUSES = [
+        self::STATUS_OPEN,
+        self::STATUS_IN_PROGRESS,
+        self::STATUS_RESOLVED,
+        self::STATUS_VERIFIED,
+        self::STATUS_WONT_FIX,
+    ];
+
+    public const SEVERITIES = ['critical', 'high', 'medium', 'low'];
+
+    public const CATEGORIES = ['bug', 'ui', 'api', 'performance', 'copy', 'security', 'other'];
+
+    protected $table = 'qa_issue_reports';
+
+    protected $fillable = [
+        'reference',
+        'title',
+        'description',
+        'severity',
+        'status',
+        'category',
+        'environment',
+        'page_url',
+        'route_name',
+        'inertia_component',
+        'request_id',
+        'reporter_guard',
+        'reporter_user_id',
+        'reporter_name',
+        'reporter_email',
+        'reporter_role',
+        'effective_owner_id',
+        'reporter_ip',
+        'device_summary',
+        'device_context',
+        'element_context',
+        'page_state',
+        'console_errors',
+        'network_calls',
+        'server_log_excerpt',
+        'screenshot_path',
+        'assigned_to',
+        'resolved_by',
+        'resolution_commit',
+        'resolution_notes',
+        'resolved_at',
+    ];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'reporter_user_id' => 'integer',
+            'effective_owner_id' => 'integer',
+            'device_context' => 'array',
+            'element_context' => 'array',
+            'page_state' => 'array',
+            'console_errors' => 'array',
+            'network_calls' => 'array',
+            'resolved_at' => 'datetime',
+        ];
+    }
+
+    protected static function booted(): void
+    {
+        static::creating(function (self $report): void {
+            if (empty($report->reference)) {
+                $report->reference = self::nextReference();
+            }
+        });
+    }
+
+    public static function nextReference(): string
+    {
+        $maxId = (int) (self::query()->max('id') ?? 0);
+
+        return 'QA-'.str_pad((string) ($maxId + 1), 4, '0', STR_PAD_LEFT);
+    }
+
+    public function events(): HasMany
+    {
+        return $this->hasMany(QaIssueEvent::class, 'qa_issue_report_id')->latest('id');
+    }
+
+    public function scopeStatus(Builder $query, ?string $status): Builder
+    {
+        if ($status === null || $status === '' || $status === 'all') {
+            return $query;
+        }
+
+        return $query->where('status', $status);
+    }
+
+    public function screenshotUrl(): ?string
+    {
+        if (empty($this->screenshot_path)) {
+            return null;
+        }
+
+        $prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');
+
+        return '/'.$prefix.'/reports/'.$this->id.'/screenshot';
+    }
+
+    /**
+     * Render a structured, self-contained Markdown packet optimized for direct
+     * handoff to coding agents or developers.
+     */
+    public function toAgentMarkdown(): string
+    {
+        $lines = [
+            "# {$this->reference}: {$this->title}",
+            '',
+            '- **Status:** `'.$this->status.'` | **Severity:** `'.$this->severity.'` | **Category:** `'.$this->category.'`',
+            '- **URL:** '.$this->page_url,
+        ];
+
+        if ($this->route_name) {
+            $lines[] = '- **Laravel Route:** `'.$this->route_name.'`';
+        }
+
+        if ($this->inertia_component) {
+            $lines[] = '- **Inertia Component:** `'.$this->inertia_component.'`';
+        }
+
+        $reporterParts = array_filter([
+            $this->reporter_name ?: 'Guest',
+            $this->reporter_email ? "<{$this->reporter_email}>" : null,
+            $this->reporter_guard ? "guard={$this->reporter_guard}" : null,
+            $this->reporter_role ? "role={$this->reporter_role}" : null,
+            $this->reporter_user_id ? "id={$this->reporter_user_id}" : null,
+            $this->effective_owner_id ? "owner_id={$this->effective_owner_id}" : null,
+            $this->reporter_ip ? "ip={$this->reporter_ip}" : null,
+        ]);
+        $lines[] = '- **Reporter:** '.implode(' | ', $reporterParts);
+
+        if ($this->device_summary) {
+            $lines[] = '- **Device / Viewport:** '.$this->device_summary;
+        }
+
+        if ($this->request_id) {
+            $lines[] = '- **Request ID:** `'.$this->request_id.'`';
+        }
+
+        if ($this->screenshot_path) {
+            $lines[] = '- **Screenshot Stored:** `'.$this->screenshot_path.'`';
+        }
+
+        if ($this->description) {
+            $lines[] = '';
+            $lines[] = '## Description';
+            $lines[] = $this->description;
+        }
+
+        if (! empty($this->element_context)) {
+            $lines[] = '';
+            $lines[] = '## Target Element & Component Stack';
+            $lines[] = '```json';
+            $lines[] = (string) json_encode($this->element_context, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            $lines[] = '```';
+        }
+
+        $failedCalls = array_values(array_filter(
+            (array) ($this->network_calls ?? []),
+            static fn (mixed $call): bool => is_array($call) && (int) ($call['status'] ?? 0) >= 400 || (($call['ok'] ?? true) === false)
+        ));
+        $callsToShow = $failedCalls !== [] ? $failedCalls : array_slice((array) ($this->network_calls ?? []), -10);
+
+        if ($callsToShow !== []) {
+            $lines[] = '';
+            $lines[] = $failedCalls !== [] ? '## Failed Network / API Calls' : '## Recent Network / API Calls';
+            $lines[] = '```json';
+            $lines[] = (string) json_encode($callsToShow, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            $lines[] = '```';
+        }
+
+        if (! empty($this->console_errors)) {
+            $lines[] = '';
+            $lines[] = '## Console Errors & Exceptions';
+            $lines[] = '```json';
+            $lines[] = (string) json_encode($this->console_errors, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            $lines[] = '```';
+        }
+
+        if ($this->server_log_excerpt) {
+            $lines[] = '';
+            $lines[] = '## Laravel Log Excerpt';
+            $lines[] = '```log';
+            $lines[] = $this->server_log_excerpt;
+            $lines[] = '```';
+        }
+
+        if (! empty($this->page_state)) {
+            $lines[] = '';
+            $lines[] = '## Page & Auth State';
+            $lines[] = '```json';
+            $lines[] = (string) json_encode($this->page_state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            $lines[] = '```';
+        }
+
+        return implode("\n", $lines);
+    }
+}
