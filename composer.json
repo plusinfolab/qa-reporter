@@ -1,6 +1,5 @@
 {
     "name": "skillbloomer/qa-reporter",
-    "version": "1.0.0",
     "description": "Self-hosted QA & bug reporting toolkit for Laravel apps (Blade, Livewire, Vue, or Inertia/React) with multi-element/React Fiber picking, smart background error grouping, correlated backend logs & SQL profiler, accountability audit trail, and MCP/CLI agent triage.",
     "type": "library",
     "license": "MIT",

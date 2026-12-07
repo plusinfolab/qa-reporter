@@ -28,7 +28,7 @@ Works out of the box on **any Laravel stack** (Blade, Livewire, Vue, or Inertia/
     "repositories": [
         {
             "type": "vcs",
-            "url": "https://github.com/your-org/qa-reporter"
+            "url": "https://github.com/plusinfolab/qa-reporter"
         }
     ]
 }
