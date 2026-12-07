@@ -71,6 +71,37 @@ type AnnotationTool = 'arrow' | 'rect' | 'text' | 'redact' | 'pen';
 type AnnotationColor = '#ef4444' | '#f59e0b' | '#2563eb' | '#10b981';
 
 const GUEST_STORAGE_KEY = 'qa_reporter_guest_identity';
+const QA_DRAFT_STORAGE_KEY = 'qa_reporter_comment_draft_v1';
+
+interface StoredQaDraft {
+    pathname: string;
+    title: string;
+    description: string;
+    severity: 'critical' | 'high' | 'medium' | 'low';
+    selectedErrorItems: string[];
+    wasPicking: boolean;
+    targets: PickedTargetItem[];
+    updatedAt: number;
+}
+
+function hasDraftCommentsOrText(targets: PickedTargetItem[], titleVal: string, descVal: string): boolean {
+    return (
+        targets.some((t) => Boolean(t.note && t.note.trim())) ||
+        titleVal.trim().length > 0 ||
+        descVal.trim().length > 0
+    );
+}
+
+function formatFriendlyTargetLabel(item: PickedTargetItem, idx: number): string {
+    const cleanText = (item.text || '').replace(/\s+/g, ' ').trim();
+    if (cleanText.length > 0) {
+        return cleanText.length > 34 ? `${cleanText.slice(0, 34)}…` : cleanText;
+    }
+    if (item.aria_label && item.aria_label.trim()) {
+        return item.aria_label.trim().slice(0, 34);
+    }
+    return `Selected Element #${idx + 1}`;
+}
 
 function getStoredGuestIdentity(): { name: string; email: string } {
     try {
@@ -249,6 +280,7 @@ export default function QaReporterHost({
     const [pickedTargets, setPickedTargets] = useState<PickedTargetItem[]>([]);
     const [editingTargetIdx, setEditingTargetIdx] = useState<number | null>(null);
     const [showTargetsDrawer, setShowTargetsDrawer] = useState(false);
+    const [hasSavedDraft, setHasSavedDraft] = useState(false);
     const [selectedErrorItems, setSelectedErrorItems] = useState<string[]>([]);
     const [showBackgroundErrors, setShowBackgroundErrors] = useState(false);
     const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
@@ -308,6 +340,7 @@ export default function QaReporterHost({
     const frozenRef = useRef(false);
     const rafIdRef = useRef<number | null>(null);
     const scrollSyncRafRef = useRef<number | null>(null);
+    const draftHydratedRef = useRef(false);
     const captureGenRef = useRef(0);
     const recorderRef = useRef<TabRecorderHandle | null>(null);
     const recordTimerRef = useRef<number | null>(null);
@@ -418,7 +451,8 @@ export default function QaReporterHost({
         boxEl.style.height = `${Math.round(height)}px`;
 
         if (badgeCompRef.current) {
-            badgeCompRef.current.textContent = meta.componentName ? `<${meta.componentName}>` : `<${meta.tag}>`;
+            const readableComp = meta.componentName && meta.componentName.length > 2 ? meta.componentName : null;
+            badgeCompRef.current.textContent = readableComp ? `<${readableComp}>` : `<${meta.tag}>`;
         }
         if (badgeSelRef.current) {
             badgeSelRef.current.textContent = meta.shortSelector;
@@ -867,6 +901,17 @@ export default function QaReporterHost({
         };
 
         const handleClick = (event: MouseEvent) => {
+            const eventNode = event.target instanceof Node ? event.target : null;
+            const eventEl = eventNode instanceof Element ? eventNode : eventNode?.parentElement ?? null;
+            if (eventEl?.closest('[data-qa-reporter-ignore="true"]')) {
+                return;
+            }
+
+            // Ignore keyboard-triggered button activations where coordinates are (0, 0).
+            if (event.clientX === 0 && event.clientY === 0 && event.detail === 0) {
+                return;
+            }
+
             const rawTarget = document.elementFromPoint(event.clientX, event.clientY);
             if (rawTarget && rawTarget.closest('[data-qa-reporter-ignore="true"]')) {
                 return;
@@ -1193,12 +1238,19 @@ export default function QaReporterHost({
             setPickedTargets([]);
             pickedDomElementsRef.current.clear();
             pinnedBoxDomRefs.current.clear();
+            pinnedChildHistoryRef.current.clear();
             setSelectedErrorItems([]);
             setScreenshotUrl(null);
             setStudioDraftUrl(null);
             setVideoDataUrl(null);
             setStudioOpen(false);
             setAnnotationHistory([]);
+            setHasSavedDraft(false);
+            try {
+                window.localStorage.removeItem(QA_DRAFT_STORAGE_KEY);
+            } catch {
+                // Ignore storage failure.
+            }
         } catch (err: unknown) {
             const axiosErr = axios.isAxiosError(err) ? err : null;
             const msg =
@@ -1263,8 +1315,130 @@ export default function QaReporterHost({
         }
     };
 
+    useEffect(() => {
+        if (draftHydratedRef.current) {
+            return;
+        }
+        draftHydratedRef.current = true;
+        if (typeof window === 'undefined') {
+            return;
+        }
+        try {
+            const raw = window.localStorage.getItem(QA_DRAFT_STORAGE_KEY);
+            if (!raw) {
+                return;
+            }
+            const parsed = JSON.parse(raw) as Partial<StoredQaDraft>;
+            const rawTargets = Array.isArray(parsed.targets) ? parsed.targets : [];
+            const tTitle = typeof parsed.title === 'string' ? parsed.title : '';
+            const tDesc = typeof parsed.description === 'string' ? parsed.description : '';
+            if (!hasDraftCommentsOrText(rawTargets, tTitle, tDesc)) {
+                window.localStorage.removeItem(QA_DRAFT_STORAGE_KEY);
+                return;
+            }
+
+            const hydratedTargets: PickedTargetItem[] = rawTargets.map((t, i) => ({
+                ...t,
+                uid: `qa-draft-${Date.now()}-${i}`,
+            }));
+
+            setPickedTargets(hydratedTargets);
+            setTitle(tTitle);
+            setDescription(tDesc);
+            if (parsed.severity && ['critical', 'high', 'medium', 'low'].includes(parsed.severity)) {
+                setSeverity(parsed.severity);
+            }
+            if (Array.isArray(parsed.selectedErrorItems)) {
+                setSelectedErrorItems(parsed.selectedErrorItems);
+            }
+            setHasSavedDraft(true);
+
+            const samePage = parsed.pathname === window.location.pathname;
+            if (samePage) {
+                window.setTimeout(() => {
+                    hydratedTargets.forEach((t) => {
+                        if (!t.uid || !t.selector) {
+                            return;
+                        }
+                        try {
+                            const matchedEl = document.querySelector(t.selector);
+                            if (matchedEl) {
+                                pickedDomElementsRef.current.set(t.uid, matchedEl);
+                            }
+                        } catch {
+                            // Ignore invalid restored selector.
+                        }
+                    });
+                    syncPinnedOverlays();
+                }, 140);
+
+                if (parsed.wasPicking) {
+                    setIsPicking(true);
+                    showNotice(`Draft restored (${hydratedTargets.length} commented pin${hydratedTargets.length === 1 ? '' : 's'}).`);
+                }
+            }
+        } catch {
+            // Ignore corrupt draft storage.
+        }
+    }, [showNotice, syncPinnedOverlays]);
+
+    useEffect(() => {
+        if (!draftHydratedRef.current || typeof window === 'undefined') {
+            return;
+        }
+        const shouldSave = hasDraftCommentsOrText(pickedTargets, title, description);
+        if (!shouldSave) {
+            setHasSavedDraft(false);
+            try {
+                window.localStorage.removeItem(QA_DRAFT_STORAGE_KEY);
+            } catch {
+                // Ignore storage failure.
+            }
+            return;
+        }
+
+        const commentedOnly = pickedTargets
+            .filter((t) => Boolean(t.note && t.note.trim()))
+            .map(({ uid: _uid, screenshot_data_url, ...rest }) => ({
+                ...rest,
+                screenshot_data_url:
+                    screenshot_data_url && screenshot_data_url.length <= 180000 ? screenshot_data_url : null,
+            }));
+
+        const payload: StoredQaDraft = {
+            pathname: window.location.pathname,
+            title,
+            description,
+            severity,
+            selectedErrorItems,
+            wasPicking: isPicking,
+            targets: commentedOnly,
+            updatedAt: Date.now(),
+        };
+
+        try {
+            window.localStorage.setItem(QA_DRAFT_STORAGE_KEY, JSON.stringify(payload));
+            setHasSavedDraft(true);
+        } catch {
+            // Retry without target crop data URLs if storage quota is tight.
+            try {
+                window.localStorage.setItem(
+                    QA_DRAFT_STORAGE_KEY,
+                    JSON.stringify({
+                        ...payload,
+                        targets: commentedOnly.map(({ screenshot_data_url: _s, ...r }) => r),
+                    }),
+                );
+                setHasSavedDraft(true);
+            } catch {
+                // Ignore storage failure.
+            }
+        }
+    }, [description, isPicking, pickedTargets, selectedErrorItems, severity, title]);
+
     return (
         <div data-qa-reporter-ignore="true" className="font-sans">
+            <style>{`.qa-slim-scroll{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,0.2) transparent}.qa-slim-scroll::-webkit-scrollbar{width:4px;height:4px}.qa-slim-scroll::-webkit-scrollbar-track{background:transparent}.qa-slim-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.2);border-radius:9999px}.qa-slim-scroll::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,0.35)}`}</style>
             {toastBanner && (
                 <div className="fixed bottom-20 right-4 z-[2147483640] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 shadow-2xl">
                     {toastBanner}
@@ -1388,6 +1562,8 @@ export default function QaReporterHost({
                             {isEditing && (
                                 <div
                                     data-qa-reporter-ignore="true"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onMouseDown={(e) => e.stopPropagation()}
                                     onClick={(e) => e.stopPropagation()}
                                     className={`pointer-events-auto absolute w-80 rounded-xl border border-white/15 bg-black/95 p-3 text-white shadow-2xl backdrop-blur-md space-y-2.5 ${
                                         alignPopoverRight ? 'right-0' : 'left-0'
@@ -1398,8 +1574,8 @@ export default function QaReporterHost({
                                             <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
                                                 #{idx + 1}
                                             </span>
-                                            <span className="truncate font-mono text-zinc-300">
-                                                {item.react_components[0] ? `<${item.react_components[0]}>` : `<${item.tag}>`}
+                                            <span className="truncate font-sans text-zinc-300">
+                                                {formatFriendlyTargetLabel(item, idx)}
                                             </span>
                                         </div>
                                         <div className="flex items-center gap-1 shrink-0">
@@ -1445,7 +1621,7 @@ export default function QaReporterHost({
                                             }
                                         }}
                                         placeholder={`Add multi-line comment on #${idx + 1}...`}
-                                        className="w-full resize-y rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-2 text-xs leading-relaxed text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/70"
+                                        className="qa-slim-scroll w-full resize-y rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-2 text-xs leading-relaxed text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/70"
                                     />
                                     <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
                                         <span>Enter save · Shift+Enter newline</span>
@@ -1468,6 +1644,9 @@ export default function QaReporterHost({
             {isPicking && (
                 <div
                     data-qa-reporter-ignore="true"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
                     style={{ zIndex: 2147483647 }}
                     className="fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2"
                 >
@@ -1485,7 +1664,7 @@ export default function QaReporterHost({
                                     <X className="h-3.5 w-3.5" />
                                 </button>
                             </div>
-                            <div className="max-h-64 space-y-2 overflow-y-auto pr-0.5">
+                            <div className="qa-slim-scroll max-h-64 space-y-2 overflow-y-auto pr-1">
                                 {pickedTargets.map((t, idx) => (
                                     <div
                                         key={t.uid || `${t.selector}-${idx}`}
@@ -1512,8 +1691,8 @@ export default function QaReporterHost({
                                                 <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
                                                     #{idx + 1}
                                                 </span>
-                                                <span className="truncate font-mono text-[11px] text-zinc-200">
-                                                    {t.react_components[0] ? `<${t.react_components[0]}>` : t.selector}
+                                                <span className="truncate font-sans text-[11px] text-zinc-200">
+                                                    {formatFriendlyTargetLabel(t, idx)}
                                                 </span>
                                             </button>
                                             <button
@@ -1552,7 +1731,7 @@ export default function QaReporterHost({
                                                 );
                                             }}
                                             placeholder={`Comment on #${idx + 1}...`}
-                                            className="w-full resize-none rounded-lg border border-white/10 bg-zinc-900 px-2 py-1.5 text-[11px] leading-snug text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
+                                            className="qa-slim-scroll w-full resize-none rounded-lg border border-white/10 bg-zinc-900 px-2 py-1.5 text-[11px] leading-snug text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
                                         />
                                     </div>
                                 ))}
@@ -1616,13 +1795,14 @@ export default function QaReporterHost({
                         </button>
                         <button
                             type="button"
-                            onClick={() =>
+                            onClick={(e) => {
+                                e.stopPropagation();
                                 setIsFrozen((prev) => {
                                     const next = !prev;
                                     frozenRef.current = next;
                                     return next;
-                                })
-                            }
+                                });
+                            }}
                             title="Freeze / Unfreeze hover target (F)"
                             className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] cursor-pointer ${
                                 isFrozen ? 'bg-amber-500 text-black font-semibold' : 'bg-white/10 text-zinc-200 hover:bg-white/20'
@@ -1634,7 +1814,12 @@ export default function QaReporterHost({
                         {isFrozen && currentHoverElementRef.current && (
                             <button
                                 type="button"
-                                onClick={() => handleSelectHoveredTarget(currentHoverElementRef.current!, false)}
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (currentHoverElementRef.current) {
+                                        handleSelectHoveredTarget(currentHoverElementRef.current, false);
+                                    }
+                                }}
                                 className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-zinc-200 cursor-pointer"
                             >
                                 <Check className="h-3 w-3" />
@@ -1729,6 +1914,11 @@ export default function QaReporterHost({
                     >
                         <Bug className="h-3.5 w-3.5 text-rose-400" />
                         <span className="hidden sm:inline">Report Issue</span>
+                        {hasSavedDraft && (
+                            <span className="ml-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.2 text-[10px] font-semibold text-amber-300">
+                                Draft
+                            </span>
+                        )}
                         {(failedCount > 0 || recentErrors.length > 0) && (
                             <span className="ml-0.5 rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
                                 {failedCount + recentErrors.length}
@@ -1984,7 +2174,7 @@ export default function QaReporterHost({
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                         <span className="inline-flex items-center gap-1.5 font-semibold">
                                             <FileCode2 className="h-3.5 w-3.5 text-blue-500" />
-                                            <span>Editor Code & Selected Targets ({pickedTargets.length})</span>
+                                            <span>Selected Annotations ({pickedTargets.length})</span>
                                         </span>
                                         <div className="flex items-center gap-2">
                                             <button
@@ -2006,6 +2196,7 @@ export default function QaReporterHost({
                                                         setPickedTargets([]);
                                                         pickedDomElementsRef.current.clear();
                                                         pinnedBoxDomRefs.current.clear();
+                                                        pinnedChildHistoryRef.current.clear();
                                                     }}
                                                     className="text-slate-400 hover:text-rose-500 cursor-pointer"
                                                     title="Clear all targets"
@@ -2028,9 +2219,8 @@ export default function QaReporterHost({
                                                     className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-2"
                                                 >
                                                     <div className="flex items-center justify-between gap-2">
-                                                        <span className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400 truncate">
-                                                            #{idx + 1} · {item.react_components[0] ? `<${item.react_components[0]}> ` : ''}
-                                                            {item.selector}
+                                                        <span className="font-semibold text-[11px] text-emerald-600 dark:text-emerald-400 truncate">
+                                                            #{idx + 1} · {formatFriendlyTargetLabel(item, idx)}
                                                         </span>
                                                         <button
                                                             type="button"
@@ -2065,7 +2255,7 @@ export default function QaReporterHost({
                                                             );
                                                         }}
                                                         placeholder={`Optional multi-line comment for target #${idx + 1}...`}
-                                                        className="w-full resize-y rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-[11px] leading-relaxed"
+                                                        className="qa-slim-scroll w-full resize-y rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-[11px] leading-relaxed"
                                                     />
                                                 </div>
                                             ))}
