@@ -242,6 +242,7 @@ export default function QaReporterHost({
     const [guestEmail, setGuestEmail] = useState(() => (typeof window !== 'undefined' ? getStoredGuestIdentity().email : ''));
     const [pickedTargets, setPickedTargets] = useState<PickedTargetItem[]>([]);
     const [multiPickMode, setMultiPickMode] = useState(false);
+    const [editingTargetIdx, setEditingTargetIdx] = useState<number | null>(null);
     const [selectedErrorItems, setSelectedErrorItems] = useState<string[]>([]);
     const [showBackgroundErrors, setShowBackgroundErrors] = useState(false);
     const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
@@ -394,11 +395,10 @@ export default function QaReporterHost({
         }
 
         const meta = peekElementHoverMeta(element);
-        const pad = rect.width < 28 || rect.height < 28 ? 3 : 0;
-        const left = Math.max(0, rect.left - pad);
-        const top = Math.max(0, rect.top - pad);
-        const width = Math.max(8, rect.width + pad * 2);
-        const height = Math.max(8, rect.height + pad * 2);
+        const left = Math.max(0, rect.left);
+        const top = Math.max(0, rect.top);
+        const width = Math.max(4, rect.width);
+        const height = Math.max(4, rect.height);
 
         boxEl.style.opacity = '1';
         boxEl.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
@@ -415,14 +415,14 @@ export default function QaReporterHost({
             badgeDimRef.current.textContent = `${Math.round(rect.width)}×${Math.round(rect.height)}`;
         }
 
-        const badgeHeight = badgeEl.offsetHeight || 28;
-        const badgeWidth = Math.min(badgeEl.offsetWidth || 300, window.innerWidth - 20);
-        const gap = 10;
+        const badgeHeight = badgeEl.offsetHeight || 22;
+        const badgeWidth = Math.min(badgeEl.offsetWidth || 260, window.innerWidth - 16);
+        const gap = 4;
 
         let badgeTop = top - badgeHeight - gap;
-        if (badgeTop < 12) {
+        if (badgeTop < 8) {
             const belowTop = top + height + gap;
-            badgeTop = belowTop + badgeHeight <= window.innerHeight - 64 ? belowTop : 12;
+            badgeTop = belowTop + badgeHeight <= window.innerHeight - 56 ? belowTop : 8;
         }
 
         const badgeLeft = Math.max(10, Math.min(left, window.innerWidth - badgeWidth - 10));
@@ -487,6 +487,7 @@ export default function QaReporterHost({
             setMenuOpen(false);
             setIsPicking(false);
             setIsFrozen(false);
+            setEditingTargetIdx(null);
             hidePickerOverlay();
             setSubmittedReceipt(null);
             setErrorMsg(null);
@@ -559,7 +560,7 @@ export default function QaReporterHost({
             if (multiPickMode) {
                 setPickedTargets((prev) => {
                     const next = [...prev, info];
-                    showNotice(`Added target #${next.length} (${info.react_components[0] || info.tag}). Click more or press Done.`);
+                    setEditingTargetIdx(next.length - 1);
                     return next;
                 });
                 return;
@@ -598,8 +599,24 @@ export default function QaReporterHost({
                 return;
             }
 
+            const eventTargetEl = event.target as HTMLElement | null;
+            const isTypingInInlineComment = Boolean(
+                eventTargetEl?.closest('[data-qa-reporter-ignore="true"] input, [data-qa-reporter-ignore="true"] textarea'),
+            );
+            if (isTypingInInlineComment) {
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setEditingTargetIdx(null);
+                }
+                return;
+            }
+
             if (event.key === 'Escape') {
                 event.preventDefault();
+                if (editingTargetIdx !== null) {
+                    setEditingTargetIdx(null);
+                    return;
+                }
                 setIsPicking(false);
                 setIsFrozen(false);
                 hidePickerOverlay();
@@ -642,7 +659,7 @@ export default function QaReporterHost({
 
         window.addEventListener('keydown', onKeyDown, true);
         return () => window.removeEventListener('keydown', onKeyDown, true);
-    }, [handleSelectHoveredTarget, hidePickerOverlay, isOpen, isPicking, menuOpen, openReportModal, stepTargetChild, stepTargetParent, studioOpen]);
+    }, [editingTargetIdx, handleSelectHoveredTarget, hidePickerOverlay, isOpen, isPicking, menuOpen, openReportModal, stepTargetChild, stepTargetParent, studioOpen]);
 
     useEffect(() => {
         if (!isOpen) {
@@ -1129,7 +1146,7 @@ export default function QaReporterHost({
                 </div>
             )}
 
-            {/* High-FPS Imperative Element Highlighter */}
+            {/* Sharp Minimal 1px Element Highlighter */}
             <div
                 ref={overlayBoxRef}
                 data-qa-reporter-ignore="true"
@@ -1138,9 +1155,11 @@ export default function QaReporterHost({
                     left: 0,
                     top: 0,
                     zIndex: 2147483644,
-                    boxShadow: '0 0 0 2px #2563eb, 0 0 0 5px rgba(37, 99, 235, 0.16)',
+                    border: '1px solid #2563eb',
+                    borderRadius: 0,
+                    backgroundColor: 'rgba(37, 99, 235, 0.04)',
                 }}
-                className="pointer-events-none fixed rounded-md bg-blue-500/10 will-change-transform"
+                className="pointer-events-none fixed will-change-transform"
             />
             <div
                 ref={overlayBadgeRef}
@@ -1150,34 +1169,116 @@ export default function QaReporterHost({
                     left: 0,
                     top: 0,
                     zIndex: 2147483646,
+                    borderRadius: 0,
                 }}
-                className="pointer-events-none fixed flex max-w-[440px] items-center gap-1.5 rounded-lg border border-blue-400/50 bg-slate-950/95 px-2.5 py-1 font-mono text-[11px] text-white shadow-2xl will-change-transform"
+                className="pointer-events-none fixed flex max-w-[380px] items-center gap-1.5 border border-blue-500/70 bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] text-white will-change-transform"
             >
-                <span ref={badgeCompRef} className="shrink-0 font-bold text-blue-300" />
+                <span ref={badgeCompRef} className="shrink-0 font-semibold text-blue-300" />
                 <span ref={badgeSelRef} className="truncate text-slate-300" />
-                <span ref={badgeDimRef} className="shrink-0 rounded bg-white/10 px-1.5 py-0.2 text-[10px] text-slate-300" />
+                <span ref={badgeDimRef} className="shrink-0 text-slate-400" />
             </div>
 
-            {/* Numbered Pins for Queued Multi-Targets */}
+            {/* Pinned Multi-Targets with Inline Element Commenting */}
             {isPicking &&
-                pickedTargets.map((item, idx) => (
-                    <div
-                        key={`${item.selector}-${idx}`}
-                        data-qa-reporter-ignore="true"
-                        style={{
-                            left: Math.max(8, item.bounds.x),
-                            top: Math.max(8, item.bounds.y),
-                            width: Math.max(12, item.bounds.width),
-                            height: Math.max(12, item.bounds.height),
-                            zIndex: 2147483643,
-                        }}
-                        className="pointer-events-none fixed rounded-md border-2 border-emerald-500 bg-emerald-500/10"
-                    >
-                        <span className="absolute -left-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 font-mono text-[10px] font-bold text-white shadow">
-                            {idx + 1}
-                        </span>
-                    </div>
-                ))}
+                pickedTargets.map((item, idx) => {
+                    const boxLeft = Math.max(0, item.bounds.x);
+                    const boxTop = Math.max(0, item.bounds.y);
+                    const boxWidth = Math.max(8, item.bounds.width);
+                    const boxHeight = Math.max(8, item.bounds.height);
+                    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1200;
+                    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+                    const showPopoverAbove = boxTop + boxHeight + 70 > viewportH;
+                    const alignPopoverRight = boxLeft + 264 > viewportW;
+                    const isEditing = editingTargetIdx === idx;
+                    return (
+                        <div
+                            key={`${item.selector}-${idx}`}
+                            data-qa-reporter-ignore="true"
+                            style={{
+                                left: boxLeft,
+                                top: boxTop,
+                                width: boxWidth,
+                                height: boxHeight,
+                                zIndex: isEditing ? 2147483645 : 2147483643,
+                                border: '1px solid #10b981',
+                                borderRadius: 0,
+                                backgroundColor: 'rgba(16, 185, 129, 0.05)',
+                            }}
+                            className="pointer-events-none fixed"
+                        >
+                            <div
+                                data-qa-reporter-ignore="true"
+                                className={`pointer-events-auto absolute -top-5 flex max-w-[260px] items-center gap-1 bg-emerald-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white ${
+                                    alignPopoverRight ? 'right-0' : 'left-0'
+                                }`}
+                            >
+                                <button
+                                    type="button"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setEditingTargetIdx(isEditing ? null : idx);
+                                    }}
+                                    title="Click to add or edit comment on this element"
+                                    className="flex items-center gap-1 truncate cursor-pointer"
+                                >
+                                    <span>#{idx + 1}</span>
+                                    <span className="max-w-[160px] truncate font-sans font-normal text-emerald-50">
+                                        {item.note ? item.note : '+ comment'}
+                                    </span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
+                                        setEditingTargetIdx((prev) => (prev === idx ? null : prev !== null && prev > idx ? prev - 1 : prev));
+                                    }}
+                                    title="Remove target"
+                                    className="ml-0.5 text-emerald-100 hover:text-white cursor-pointer"
+                                >
+                                    ×
+                                </button>
+                            </div>
+
+                            {isEditing && (
+                                <div
+                                    data-qa-reporter-ignore="true"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className={`pointer-events-auto absolute flex w-64 items-center gap-1 border border-emerald-500 bg-slate-950/95 p-1 text-white shadow-lg ${
+                                        alignPopoverRight ? 'right-0' : 'left-0'
+                                    } ${showPopoverAbove ? 'bottom-full mb-5' : 'top-full mt-1'}`}
+                                >
+                                    <input
+                                        type="text"
+                                        autoFocus
+                                        value={item.note || ''}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            setPickedTargets((prev) =>
+                                                prev.map((t, tIdx) => (tIdx === idx ? { ...t, note: val } : t)),
+                                            );
+                                        }}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                setEditingTargetIdx(null);
+                                            }
+                                        }}
+                                        placeholder={`Comment on #${idx + 1} (Enter to save)`}
+                                        className="min-w-0 flex-1 border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white outline-none focus:border-emerald-400"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setEditingTargetIdx(null)}
+                                        className="bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                                    >
+                                        Done
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
 
             {/* Interactive Picker Control Dock */}
             {isPicking && (
