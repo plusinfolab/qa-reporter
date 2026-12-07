@@ -11,9 +11,13 @@ use SkillBloomer\QaReporter\Models\QaIssueReport;
  */
 class QaWebhookNotifier
 {
+    public function __construct(
+        private readonly QaSettingsService $settings,
+    ) {}
+
     public function notify(string $event, QaIssueReport $report): void
     {
-        $url = trim((string) config('qa-reporter.webhook_url', ''));
+        $url = trim((string) ($this->settings->get()['webhook_url'] ?: config('qa-reporter.webhook_url', '')));
         if ($url === '') {
             return;
         }

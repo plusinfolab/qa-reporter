@@ -1,6 +1,5 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import './standalone.css';
 import QaReporterHost from './QaReporterHost';
 import { installQaTelemetry, type QaReporterConfig } from './telemetry';
 

@@ -51,6 +51,21 @@ return [
 
     'deduplicate_window_minutes' => (int) env('QA_REPORTER_DEDUP_MINUTES', 0),
 
+    'prune_after_days' => (int) env('QA_REPORTER_PRUNE_DAYS', 30),
+
+    'auto_prune_schedule' => (bool) env('QA_REPORTER_AUTO_PRUNE', true),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Opt-In Performance Watchdog (Disabled by default)
+    |--------------------------------------------------------------------------
+    */
+    'watchdog_enabled' => (bool) env('QA_REPORTER_WATCHDOG', false),
+
+    'watchdog_slow_ms' => (int) env('QA_REPORTER_WATCHDOG_SLOW_MS', 250),
+
+    'watchdog_n_plus_one_threshold' => (int) env('QA_REPORTER_WATCHDOG_N1', 5),
+
     'webhook_url' => env('QA_REPORTER_WEBHOOK_URL', ''),
 
     'webhook_events' => ['created', 'resolved'],

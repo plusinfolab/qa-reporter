@@ -24,6 +24,7 @@ import {
     RefreshCw,
     Search,
     Server,
+    Settings,
     Shield,
     Sun,
     Terminal,
@@ -31,6 +32,7 @@ import {
     User,
     X,
 } from 'lucide-react';
+import QaSettingsView, { type QaHealthCheckItem, type QaRuntimeSettings } from './components/QaSettingsView';
 
 interface ReporterActor {
     guard?: string | null;
@@ -191,6 +193,9 @@ interface ConsoleProps {
     statuses: string[];
     severities: string[];
     categories?: string[];
+    settings?: QaRuntimeSettings;
+    health?: QaHealthCheckItem[];
+    onboarding?: Record<string, string>;
 }
 
 type InspectorTab = 'overview' | 'element' | 'network' | 'logs' | 'props';
@@ -253,11 +258,16 @@ export default function QaTriageConsole({
     selected: initialSelected,
     prefix,
     appName,
+    editor,
     actor,
     environment,
     statuses,
     severities,
+    settings,
+    health,
+    onboarding,
 }: ConsoleProps) {
+    const [consoleView, setConsoleView] = useState<'queue' | 'settings'>('queue');
     const [selectedBundle, setSelectedBundle] = useState<SelectedBundle | null>(initialSelected);
     const [counts, setCounts] = useState<CountsSummary>(initialCounts);
     const [reportList, setReportList] = useState<QaIssueRecord[]>(reports.data);
@@ -640,6 +650,32 @@ export default function QaTriageConsole({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
+                            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-900">
+                                <button
+                                    type="button"
+                                    onClick={() => setConsoleView('queue')}
+                                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                                        consoleView === 'queue'
+                                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                                    }`}
+                                >
+                                    <Bug className="h-3.5 w-3.5" />
+                                    <span>Queue</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setConsoleView('settings')}
+                                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                                        consoleView === 'settings'
+                                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                                    }`}
+                                >
+                                    <Settings className="h-3.5 w-3.5" />
+                                    <span>Setup &amp; Settings</span>
+                                </button>
+                            </div>
                             {actor && (
                                 <span className="hidden xl:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
                                     <User className="h-3.5 w-3.5" />
@@ -687,7 +723,31 @@ export default function QaTriageConsole({
                 </header>
 
                 <main className="mx-auto flex max-w-[1600px] flex-col gap-5 px-4 py-5 sm:px-6">
-                    {/* KPI Summary Strip */}
+                    {consoleView === 'settings' ? (
+                        <QaSettingsView
+                            prefix={prefix}
+                            csrfToken={csrfToken()}
+                            initialSettings={
+                                settings ?? {
+                                    editor: editor || 'vscode',
+                                    prune_after_days: 30,
+                                    auto_prune_schedule: true,
+                                    deduplicate_window_minutes: 0,
+                                    capture_sql_telemetry: true,
+                                    watchdog_enabled: false,
+                                    watchdog_slow_ms: 250,
+                                    watchdog_n_plus_one_threshold: 5,
+                                    webhook_url: '',
+                                }
+                            }
+                            initialHealth={health ?? []}
+                            onboarding={onboarding ?? {}}
+                            onToast={flashToast}
+                            onCountsUpdated={(updated) => setCounts(updated as unknown as CountsSummary)}
+                        />
+                    ) : (
+                        <>
+                            {/* KPI Summary Strip */}
                     <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                         <button
                             type="button"
@@ -1979,6 +2039,8 @@ export default function QaTriageConsole({
                             )}
                         </div>
                     </section>
+                        </>
+                    )}
                 </main>
             </div>
 

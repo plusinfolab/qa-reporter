@@ -38,6 +38,10 @@ class LaravelRequestProfiler
      */
     private array $exceptions = [];
 
+    public function __construct(
+        private readonly QaSettingsService $settings,
+    ) {}
+
     public function install(): void
     {
         if ($this->installed) {
@@ -45,7 +49,8 @@ class LaravelRequestProfiler
         }
         $this->installed = true;
 
-        if (! config('qa-reporter.capture_sql_telemetry', true)) {
+        $opts = $this->settings->get();
+        if (! $opts['capture_sql_telemetry'] && ! $opts['watchdog_enabled']) {
             return;
         }
 
@@ -118,6 +123,7 @@ class LaravelRequestProfiler
             return;
         }
 
+        $opts = $this->settings->get();
         $nPlusOne = [];
         foreach ($this->normalizedCounts as $sql => $count) {
             if ($count >= 4) {
@@ -128,16 +134,33 @@ class LaravelRequestProfiler
             }
         }
 
+        $tracePayload = [
+            'query_count' => $this->queryCount,
+            'total_query_ms' => round($this->totalQueryMs, 2),
+            'n_plus_one_warnings' => array_slice($nPlusOne, 0, 6),
+            'notable_queries' => $this->notableQueries,
+            'exceptions' => $this->exceptions,
+        ];
+
+        if ($opts['watchdog_enabled']) {
+            $alerts = [];
+            if ($this->totalQueryMs >= $opts['watchdog_slow_ms']) {
+                $alerts[] = "Total SQL time {$this->totalQueryMs}ms exceeded {$opts['watchdog_slow_ms']}ms threshold";
+            }
+            foreach ($this->normalizedCounts as $sql => $count) {
+                if ($count >= $opts['watchdog_n_plus_one_threshold']) {
+                    $alerts[] = "Possible N+1 ({$count}x): ".mb_strimwidth($sql, 0, 110, '…');
+                }
+            }
+            if ($alerts !== []) {
+                $tracePayload['watchdog_alerts'] = array_slice($alerts, 0, 6);
+            }
+        }
+
         try {
             Cache::put(
                 $this->cacheKey($id),
-                [
-                    'query_count' => $this->queryCount,
-                    'total_query_ms' => round($this->totalQueryMs, 2),
-                    'n_plus_one_warnings' => array_slice($nPlusOne, 0, 6),
-                    'notable_queries' => $this->notableQueries,
-                    'exceptions' => $this->exceptions,
-                ],
+                $tracePayload,
                 now()->addMinutes(15),
             );
         } catch (\Throwable) {

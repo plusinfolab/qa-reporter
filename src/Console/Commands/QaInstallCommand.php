@@ -14,6 +14,7 @@ class QaInstallCommand extends Command
         {--assets : Publish prebuilt QA console/widget assets to public/vendor/qa-reporter}
         {--migrate : Run pending package migrations}
         {--mcp : Register qa-reporter inside .mcp.json}
+        {--vite : Inspect Vite / Inertia integration & print @qa-reporter SPA setup}
         {--write-env : Append generated QA_REPORTER_TRIAGE_PASSCODE and QA_REPORTER_API_TOKEN to .env if missing}';
 
     protected $description = 'Configure QA Reporter migrations, prebuilt assets, secure tokens, and MCP agent setup.';
@@ -78,6 +79,19 @@ class QaInstallCommand extends Command
             ];
             File::put($mcpPath, json_encode($mcpData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
             $this->info('Registered qa-reporter in .mcp.json');
+        }
+
+        if ($this->option('vite')) {
+            $this->newLine();
+            $this->info('Vite / Inertia Integration Check:');
+            $hasInertia = File::isFile(base_path('resources/js/inertia.tsx')) || File::isFile(base_path('resources/js/app.tsx'));
+            if ($hasInertia) {
+                $this->line('Detected Inertia entrypoint. Add alias in vite.config.js + tsconfig.json to load @qa-reporter directly:');
+                $this->line("  resolve.alias: { '@qa-reporter': '/vendor/skillbloomer/qa-reporter/resources/js' }");
+                $this->line('  Or leave ui_driver=auto to serve prebuilt package dist/ automatically with zero Vite changes.');
+            } else {
+                $this->line('Blade / standard HTML detected — prebuilt package dist/ auto-injects automatically (no Vite config needed).');
+            }
         }
 
         $prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');

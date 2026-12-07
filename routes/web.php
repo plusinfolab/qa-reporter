@@ -34,6 +34,9 @@ Route::middleware([EnsureQaEnabled::class, 'web'])
 
         Route::middleware(EnsureQaTriageAccess::class)->group(function (): void {
             Route::get('/', [QaTriageController::class, 'index'])->name('triage');
+            Route::get('api/settings', [QaTriageController::class, 'settings'])->name('api.settings.show');
+            Route::put('api/settings', [QaTriageController::class, 'updateSettings'])->name('api.settings.update');
+            Route::post('api/prune', [QaTriageController::class, 'prune'])->name('api.prune');
             Route::get('reports', fn () => redirect()->route('qa-reporter.triage'))->name('reports.legacy');
             Route::get('api/stats', [QaReportController::class, 'stats'])->name('api.stats');
             Route::get('api/reports', [QaReportController::class, 'index'])->name('api.reports.index');

@@ -1,64 +1,181 @@
 {
   "../../node_modules/modern-screenshot/dist/index.mjs": {
-    "file": "assets/dist-B5yJ99C1.js",
+    "file": "assets/dist-HVGrbF20.js",
     "name": "dist",
     "src": "../../node_modules/modern-screenshot/dist/index.mjs",
     "isDynamicEntry": true
   },
-  "_console-standalone-B5q8O6Qf.css": {
-    "file": "assets/console-standalone-B5q8O6Qf.css",
-    "src": "_console-standalone-B5q8O6Qf.css"
+  "_check-hWl-hGaQ.js": {
+    "file": "assets/check-hWl-hGaQ.js",
+    "name": "check",
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js"
+    ]
   },
-  "_jsx-runtime-BT7-KQKH.js": {
-    "file": "assets/jsx-runtime-BT7-KQKH.js",
+  "_circle-check-Cr9p_T6l.js": {
+    "file": "assets/circle-check-Cr9p_T6l.js",
+    "name": "circle-check",
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js"
+    ]
+  },
+  "_console-standalone-BYjxmpdZ.js": {
+    "file": "assets/console-standalone-BYjxmpdZ.js",
+    "name": "console-standalone",
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js"
+    ],
+    "css": [
+      "assets/console-standalone-Dc2VEuEK.css"
+    ]
+  },
+  "_console-standalone-Dc2VEuEK.css": {
+    "file": "assets/console-standalone-Dc2VEuEK.css",
+    "src": "_console-standalone-Dc2VEuEK.css"
+  },
+  "_copy-Do-DQGGO.js": {
+    "file": "assets/copy-Do-DQGGO.js",
+    "name": "copy",
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js"
+    ]
+  },
+  "_jsx-runtime-C5R9-d3n.js": {
+    "file": "assets/jsx-runtime-C5R9-d3n.js",
     "name": "jsx-runtime"
   },
-  "_x-CZcAlMt3.js": {
-    "file": "assets/x-CZcAlMt3.js",
+  "_loader-circle-mUfwU_-X.js": {
+    "file": "assets/loader-circle-mUfwU_-X.js",
+    "name": "loader-circle",
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js"
+    ]
+  },
+  "_lock-CgOd8z30.js": {
+    "file": "assets/lock-CgOd8z30.js",
+    "name": "lock",
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js"
+    ]
+  },
+  "_pencil-DktC2MSU.js": {
+    "file": "assets/pencil-DktC2MSU.js",
+    "name": "pencil",
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js"
+    ]
+  },
+  "_trash-YhQAvSdX.js": {
+    "file": "assets/trash-YhQAvSdX.js",
+    "name": "trash",
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js"
+    ]
+  },
+  "_x-SWxA-Wpd.js": {
+    "file": "assets/x-SWxA-Wpd.js",
     "name": "x",
     "imports": [
-      "_jsx-runtime-BT7-KQKH.js"
+      "_jsx-runtime-C5R9-d3n.js"
+    ]
+  },
+  "resources/js/components/QaAnnotateStudio.tsx": {
+    "file": "assets/QaAnnotateStudio-BLpMD431.js",
+    "name": "QaAnnotateStudio",
+    "src": "resources/js/components/QaAnnotateStudio.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js",
+      "_check-hWl-hGaQ.js",
+      "_pencil-DktC2MSU.js",
+      "resources/js/standalone.tsx"
+    ]
+  },
+  "resources/js/components/QaComposerPanel.tsx": {
+    "file": "assets/QaComposerPanel-BnjaDFfY.js",
+    "name": "QaComposerPanel",
+    "src": "resources/js/components/QaComposerPanel.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js",
+      "_check-hWl-hGaQ.js",
+      "_copy-Do-DQGGO.js",
+      "resources/js/standalone.tsx",
+      "_x-SWxA-Wpd.js",
+      "_loader-circle-mUfwU_-X.js",
+      "_pencil-DktC2MSU.js",
+      "_trash-YhQAvSdX.js"
+    ]
+  },
+  "resources/js/components/QaMyReportsModal.tsx": {
+    "file": "assets/QaMyReportsModal-CDDoVDq-.js",
+    "name": "QaMyReportsModal",
+    "src": "resources/js/components/QaMyReportsModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js",
+      "_circle-check-Cr9p_T6l.js",
+      "resources/js/standalone.tsx",
+      "_loader-circle-mUfwU_-X.js",
+      "_x-SWxA-Wpd.js"
+    ]
+  },
+  "resources/js/components/QaPickerLayer.tsx": {
+    "file": "assets/QaPickerLayer-Bz30pmvi.js",
+    "name": "QaPickerLayer",
+    "src": "resources/js/components/QaPickerLayer.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js",
+      "_check-hWl-hGaQ.js",
+      "resources/js/standalone.tsx",
+      "_lock-CgOd8z30.js",
+      "_trash-YhQAvSdX.js",
+      "_x-SWxA-Wpd.js"
     ]
   },
   "resources/js/console-standalone.tsx": {
-    "file": "assets/console-5689jpc1.js",
+    "file": "assets/console-TwRYlr4l.js",
     "name": "console",
     "src": "resources/js/console-standalone.tsx",
     "isEntry": true,
     "imports": [
-      "_jsx-runtime-BT7-KQKH.js",
-      "_x-CZcAlMt3.js"
-    ],
-    "css": [
-      "assets/console-standalone-B5q8O6Qf.css"
+      "_jsx-runtime-C5R9-d3n.js",
+      "_console-standalone-BYjxmpdZ.js",
+      "_x-SWxA-Wpd.js",
+      "_check-hWl-hGaQ.js",
+      "_circle-check-Cr9p_T6l.js",
+      "_copy-Do-DQGGO.js",
+      "_lock-CgOd8z30.js",
+      "_trash-YhQAvSdX.js"
     ]
   },
   "resources/js/login-standalone.tsx": {
-    "file": "assets/login-B-bnj5Hc.js",
+    "file": "assets/login-C2SOQc37.js",
     "name": "login",
     "src": "resources/js/login-standalone.tsx",
     "isEntry": true,
     "imports": [
-      "_jsx-runtime-BT7-KQKH.js"
-    ],
-    "css": [
-      "assets/console-standalone-B5q8O6Qf.css"
+      "_jsx-runtime-C5R9-d3n.js",
+      "_console-standalone-BYjxmpdZ.js",
+      "_lock-CgOd8z30.js"
     ]
   },
   "resources/js/standalone.tsx": {
-    "file": "assets/widget-BLnyffA1.js",
+    "file": "assets/widget-bF8ZSYEz.js",
     "name": "widget",
     "src": "resources/js/standalone.tsx",
     "isEntry": true,
     "imports": [
-      "_jsx-runtime-BT7-KQKH.js",
-      "_x-CZcAlMt3.js"
+      "_jsx-runtime-C5R9-d3n.js",
+      "_x-SWxA-Wpd.js"
     ],
     "dynamicImports": [
-      "../../node_modules/modern-screenshot/dist/index.mjs"
-    ],
-    "css": [
-      "assets/widget-DL2kyE2z.css"
+      "../../node_modules/modern-screenshot/dist/index.mjs",
+      "resources/js/components/QaPickerLayer.tsx",
+      "resources/js/components/QaComposerPanel.tsx",
+      "resources/js/components/QaAnnotateStudio.tsx",
+      "resources/js/components/QaMyReportsModal.tsx"
     ]
   }
 }

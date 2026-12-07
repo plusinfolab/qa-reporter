@@ -2,6 +2,7 @@
 
 namespace SkillBloomer\QaReporter;
 
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\ServiceProvider;
 use Inertia\Inertia;
@@ -23,6 +24,7 @@ use SkillBloomer\QaReporter\Services\LaravelRequestProfiler;
 use SkillBloomer\QaReporter\Services\PayloadRedactor;
 use SkillBloomer\QaReporter\Services\QaAccessGate;
 use SkillBloomer\QaReporter\Services\QaReportService;
+use SkillBloomer\QaReporter\Services\QaSettingsService;
 use SkillBloomer\QaReporter\Services\QaWebhookNotifier;
 use SkillBloomer\QaReporter\Services\SourceLocationResolver;
 
@@ -35,6 +37,7 @@ class QaReporterServiceProvider extends ServiceProvider
         $this->app->singleton(PayloadRedactor::class);
         $this->app->singleton(DeviceContextResolver::class);
         $this->app->singleton(LaravelLogExcerptService::class);
+        $this->app->singleton(QaSettingsService::class);
         $this->app->singleton(LaravelRequestProfiler::class);
         $this->app->singleton(QaWebhookNotifier::class);
         $this->app->singleton(QaAccessGate::class);
@@ -89,6 +92,17 @@ class QaReporterServiceProvider extends ServiceProvider
 
         if (class_exists(Inertia::class)) {
             Inertia::share('qaReporter', fn (): array => $this->app->make(QaAccessGate::class)->inertiaSharedProps(request()));
+        }
+
+        if ($this->app->runningInConsole()) {
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+                $settings = $this->app->make(QaSettingsService::class)->get();
+                if ($settings['auto_prune_schedule'] && $settings['prune_after_days'] > 0) {
+                    $schedule->command('qa:prune', ['--days' => $settings['prune_after_days']])
+                        ->dailyAt('03:15')
+                        ->withoutOverlapping();
+                }
+            });
         }
     }
 }

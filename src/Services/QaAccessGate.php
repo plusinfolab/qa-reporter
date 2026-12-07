@@ -228,7 +228,7 @@ class QaAccessGate
         return [
             'enabled' => true,
             'appName' => (string) config('qa-reporter.app_name', config('app.name', 'Application')),
-            'editor' => (string) config('qa-reporter.editor', 'vscode'),
+            'editor' => (string) (app(QaSettingsService::class)->get()['editor'] ?: config('qa-reporter.editor', 'vscode')),
             'submitUrl' => $prefix.'/reports',
             'csrfUrl' => $prefix.'/csrf',
             'myReportsUrl' => $prefix.'/my-reports',

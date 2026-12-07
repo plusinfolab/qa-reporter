@@ -1,7 +1,6 @@
 /**
- * Non-blocking, timeout-guarded viewport screenshot capture + clipboard/screen-tab helpers.
- * Uses JPEG scale=1 by default so high-DPI pages capture in <500ms without freezing the tab
- * or hitting large POST payload limits.
+ * Non-blocking, timeout-guarded element WebP/JPEG & viewport screenshot helpers.
+ * Uses idle scheduling and scale=1 so high-DPI pages capture smoothly without freezing the UI.
  */
 const CAPTURE_TIMEOUT_MS = 3500;
 const ELEMENT_CAPTURE_TIMEOUT_MS = 2400;
@@ -39,6 +38,19 @@ function resolveOpaqueBackground(element: Element): string {
     return '#ffffff';
 }
 
+function scheduleIdleTask(): Promise<void> {
+    return new Promise((resolve) => {
+        const win = window as Window & {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        };
+        if (typeof win.requestIdleCallback === 'function') {
+            win.requestIdleCallback(() => resolve(), { timeout: 120 });
+        } else {
+            window.setTimeout(() => resolve(), 24);
+        }
+    });
+}
+
 export async function captureElementScreenshot(element: Element): Promise<string | null> {
     if (typeof window === 'undefined' || !document.contains(element)) {
         return null;
@@ -49,33 +61,44 @@ export async function captureElementScreenshot(element: Element): Promise<string
         return null;
     }
 
-    // If the user selected a huge page-wide wrapper (> 92% of viewport), skip cropping it as a component.
+    // Skip capturing full-page giant wrappers as a component crop.
     if (rect.width > window.innerWidth * 1.15 && rect.height > window.innerHeight * 1.5) {
         return null;
     }
 
+    await scheduleIdleTask();
+    if (!document.contains(element)) {
+        return null;
+    }
+
     try {
-        const { domToJpeg } = await import('modern-screenshot');
-        const capturePromise = domToJpeg(element, {
+        const { domToWebp, domToJpeg } = await import('modern-screenshot');
+        const options = {
             scale: 1,
-            quality: 0.88,
+            quality: 0.85,
             timeout: 2000,
             height: Math.ceil(rect.height + 6),
             backgroundColor: resolveOpaqueBackground(element),
             fetch: {
                 requestInit: {
-                    cache: 'force-cache',
+                    cache: 'force-cache' as RequestCache,
                 },
             },
             filter: shouldIncludeScreenshotNode,
-        });
+        };
 
+        const capturePromise = domToWebp(element, options).catch(() => domToJpeg(element, options));
         const timeoutPromise = new Promise<null>((resolve) => {
             window.setTimeout(() => resolve(null), ELEMENT_CAPTURE_TIMEOUT_MS);
         });
 
         const dataUrl = await Promise.race([capturePromise, timeoutPromise]);
-        return typeof dataUrl === 'string' && dataUrl.startsWith('data:image/') ? dataUrl : null;
+        if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+            return dataUrl;
+        }
+
+        const jpegFallback = await Promise.race([domToJpeg(element, options), timeoutPromise]);
+        return typeof jpegFallback === 'string' && jpegFallback.startsWith('data:image/') ? jpegFallback : null;
     } catch {
         return null;
     }
@@ -117,122 +140,6 @@ export async function captureViewportPng(): Promise<string | null> {
         return typeof dataUrl === 'string' && dataUrl.startsWith('data:image/') ? dataUrl : null;
     } catch (error) {
         console.warn('[QA Reporter] Screenshot capture fallback triggered:', error);
-        return null;
-    }
-}
-
-export async function captureBrowserTabFrame(): Promise<string | null> {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
-        return null;
-    }
-
-    try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({
-            video: true,
-            audio: false,
-        });
-
-        const video = document.createElement('video');
-        video.srcObject = stream;
-        video.muted = true;
-        await video.play();
-
-        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(null)));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.min(video.videoWidth || window.innerWidth, 1920);
-        canvas.height = Math.round(
-            canvas.width * ((video.videoHeight || window.innerHeight) / (video.videoWidth || window.innerWidth)),
-        );
-
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-        stream.getTracks().forEach((t) => t.stop());
-
-        return canvas.toDataURL('image/jpeg', 0.86);
-    } catch {
-        return null;
-    }
-}
-
-export interface TabRecorderHandle {
-    stop: () => Promise<string | null>;
-    cancel: () => void;
-}
-
-export async function startTabVideoRecording(): Promise<TabRecorderHandle | null> {
-    if (
-        typeof navigator === 'undefined' ||
-        !navigator.mediaDevices?.getDisplayMedia ||
-        typeof MediaRecorder === 'undefined'
-    ) {
-        return null;
-    }
-
-    try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({
-            video: { frameRate: { ideal: 24, max: 30 } },
-            audio: false,
-        });
-
-        const chunks: BlobPart[] = [];
-        const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-            ? 'video/webm;codecs=vp9'
-            : MediaRecorder.isTypeSupported('video/webm')
-              ? 'video/webm'
-              : '';
-
-        const recorder = mimeType ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 900_000 }) : new MediaRecorder(stream);
-
-        recorder.ondataavailable = (ev) => {
-            if (ev.data && ev.data.size > 0) {
-                chunks.push(ev.data);
-            }
-        };
-
-        recorder.start(500);
-
-        const cleanupTracks = () => {
-            stream.getTracks().forEach((t) => t.stop());
-        };
-
-        const stop = (): Promise<string | null> =>
-            new Promise((resolve) => {
-                if (recorder.state === 'inactive') {
-                    cleanupTracks();
-                    resolve(null);
-                    return;
-                }
-
-                recorder.onstop = () => {
-                    cleanupTracks();
-                    const blob = new Blob(chunks, { type: recorder.mimeType || 'video/webm' });
-                    if (blob.size > 11 * 1024 * 1024) {
-                        resolve(null);
-                        return;
-                    }
-                    const reader = new FileReader();
-                    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-                    reader.onerror = () => resolve(null);
-                    reader.readAsDataURL(blob);
-                };
-
-                recorder.stop();
-            });
-
-        const cancel = () => {
-            try {
-                if (recorder.state !== 'inactive') {
-                    recorder.stop();
-                }
-            } finally {
-                cleanupTracks();
-            }
-        };
-
-        return { stop, cancel };
-    } catch {
         return null;
     }
 }

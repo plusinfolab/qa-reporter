@@ -24,6 +24,7 @@ class QaReportService
         private readonly SourceLocationResolver $sourceResolver,
         private readonly LaravelRequestProfiler $profiler,
         private readonly QaWebhookNotifier $webhookNotifier,
+        private readonly QaSettingsService $settings,
     ) {}
 
     /**
@@ -87,7 +88,7 @@ class QaReportService
         }
 
         $fingerprint = $this->computeFingerprint($data, $elementContext, $consoleErrors, $networkCalls);
-        $dedupWindow = max(0, (int) config('qa-reporter.deduplicate_window_minutes', 0));
+        $dedupWindow = max(0, (int) $this->settings->get()['deduplicate_window_minutes']);
 
         $reporterName = $reporter['name'] ?? (! empty($data['reporter_name']) ? (string) $data['reporter_name'] : 'Guest Reporter');
         $reporterEmail = $reporter['email'] ?? (! empty($data['reporter_email']) ? (string) $data['reporter_email'] : null);
@@ -314,6 +315,32 @@ class QaReportService
 
         $report->events()->delete();
         $report->delete();
+    }
+
+    /**
+     * Prune closed reports older than the specified retention window, deleting all stored screenshots/crops.
+     *
+     * @param  list<string>  $statuses
+     */
+    public function pruneClosedReports(
+        int $days,
+        array $statuses = [QaIssueReport::STATUS_RESOLVED, QaIssueReport::STATUS_VERIFIED, QaIssueReport::STATUS_WONT_FIX],
+    ): int {
+        $cutoff = now()->subDays(max(1, $days));
+        $query = QaIssueReport::query()->where('updated_at', '<', $cutoff);
+        if ($statuses !== []) {
+            $query->whereIn('status', $statuses);
+        }
+
+        $deleted = 0;
+        $query->chunkById(100, function (Collection $reports) use (&$deleted): void {
+            foreach ($reports as $report) {
+                $this->deleteReport($report);
+                $deleted++;
+            }
+        });
+
+        return $deleted;
     }
 
     /**
