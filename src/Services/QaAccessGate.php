@@ -5,6 +5,7 @@ namespace SkillBloomer\QaReporter\Services;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Symfony\Component\HttpFoundation\Cookie;
 
 /**
  * Self-contained access gate and reporter identity resolver for the QA package.
@@ -14,6 +15,8 @@ use Illuminate\Support\Facades\Auth;
 class QaAccessGate
 {
     public const TRIAGE_COOKIE = 'qa_reporter_session';
+
+    public const CLIENT_COOKIE = 'qa_reporter_client_refs';
 
     /**
      * Whether the QA Reporter widget and capture endpoints are active.
@@ -200,8 +203,11 @@ class QaAccessGate
 
         return [
             'enabled' => true,
+            'appName' => (string) config('qa-reporter.app_name', config('app.name', 'Application')),
+            'editor' => (string) config('qa-reporter.editor', 'vscode'),
             'submitUrl' => $prefix.'/reports',
             'csrfUrl' => $prefix.'/csrf',
+            'myReportsUrl' => $prefix.'/my-reports',
             'triageUrl' => $prefix,
             'canAccessTriage' => $this->canAccessTriage($request),
             'environment' => app()->environment(),
@@ -212,5 +218,52 @@ class QaAccessGate
                 'role' => $reporter['role'],
             ] : null,
         ];
+    }
+
+    /**
+     * Extract verified own-report IDs from the signed guest reporter cookie.
+     *
+     * @return list<int>
+     */
+    public function clientOwnedReportIds(Request $request): array
+    {
+        $raw = (string) $request->cookie(self::CLIENT_COOKIE, '');
+        if (! str_contains($raw, '.')) {
+            return [];
+        }
+
+        [$payload, $sig] = explode('.', $raw, 2);
+        $expected = hash_hmac('sha256', $payload, (string) config('app.key', 'qa-fallback'));
+        if (! hash_equals($expected, $sig)) {
+            return [];
+        }
+
+        $decoded = json_decode((string) base64_decode($payload, true), true);
+        if (! is_array($decoded)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(array_map('intval', $decoded), static fn (int $id): bool => $id > 0)));
+    }
+
+    public function encodeClientOwnedReportCookie(Request $request, int $newReportId): Cookie
+    {
+        $ids = $this->clientOwnedReportIds($request);
+        if (! in_array($newReportId, $ids, true)) {
+            $ids[] = $newReportId;
+        }
+        $ids = array_slice($ids, -25);
+
+        $payload = base64_encode((string) json_encode($ids));
+        $sig = hash_hmac('sha256', $payload, (string) config('app.key', 'qa-fallback'));
+
+        return cookie(
+            name: self::CLIENT_COOKIE,
+            value: $payload.'.'.$sig,
+            minutes: 60 * 24 * 30,
+            path: '/',
+            httpOnly: true,
+            sameSite: 'lax',
+        );
     }
 }

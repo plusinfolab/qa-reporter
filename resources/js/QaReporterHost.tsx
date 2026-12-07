@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import {
+    AlertTriangle,
     ArrowDown,
     ArrowUp,
     ArrowUpRight,
     Bug,
     Camera,
     Check,
+    CheckCircle2,
+    ClipboardList,
     Copy,
     Crosshair,
     ExternalLink,
@@ -25,14 +28,18 @@ import {
     Undo2,
     Unlock,
     Upload,
+    Video,
     X,
 } from 'lucide-react';
 import {
     collectDeviceContext,
     collectRedactedPageState,
+    getCapturedBreadcrumbs,
     getCapturedConsoleErrors,
     getCapturedNetworkCalls,
     getLastRequestId,
+    subscribeCrashSignals,
+    type CrashSignal,
     type QaReporterConfig,
 } from './telemetry';
 import {
@@ -42,7 +49,13 @@ import {
     peekElementHoverMeta,
     type PickedElementContext,
 } from './element-inspector';
-import { captureBrowserTabFrame, captureViewportPng, readImageFileAsDataUrl } from './screenshot';
+import {
+    captureBrowserTabFrame,
+    captureViewportPng,
+    readImageFileAsDataUrl,
+    startTabVideoRecording,
+    type TabRecorderHandle,
+} from './screenshot';
 
 interface HostProps {
     config: QaReporterConfig;
@@ -234,6 +247,24 @@ export default function QaReporterHost({
     const [submitting, setSubmitting] = useState(false);
     const [capturingShot, setCapturingShot] = useState(false);
     const [shotTimeoutNote, setShotTimeoutNote] = useState<string | null>(null);
+    const [videoDataUrl, setVideoDataUrl] = useState<string | null>(null);
+    const [isRecordingClip, setIsRecordingClip] = useState(false);
+    const [recordSeconds, setRecordSeconds] = useState(0);
+    const [crashBanner, setCrashBanner] = useState<CrashSignal | null>(null);
+    const [myReportsOpen, setMyReportsOpen] = useState(false);
+    const [loadingMyReports, setLoadingMyReports] = useState(false);
+    const [myReports, setMyReports] = useState<
+        Array<{
+            id: number;
+            reference: string;
+            title: string;
+            status: string;
+            severity: string;
+            resolution_notes?: string | null;
+            resolved_by?: string | null;
+            created_at?: string | null;
+        }>
+    >([]);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [toastBanner, setToastBanner] = useState<string | null>(null);
     const [submittedReceipt, setSubmittedReceipt] = useState<{
@@ -255,6 +286,8 @@ export default function QaReporterHost({
     const frozenRef = useRef(false);
     const rafIdRef = useRef<number | null>(null);
     const captureGenRef = useRef(0);
+    const recorderRef = useRef<TabRecorderHandle | null>(null);
+    const recordTimerRef = useRef<number | null>(null);
 
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const isDrawingRef = useRef(false);
@@ -264,6 +297,49 @@ export default function QaReporterHost({
     useEffect(() => {
         frozenRef.current = isFrozen;
     }, [isFrozen]);
+
+    useEffect(() => {
+        return subscribeCrashSignals((signal) => {
+            if (!isOpen) {
+                setCrashBanner(signal);
+            }
+        });
+    }, [isOpen]);
+
+    const loadMyReports = async () => {
+        setMenuOpen(false);
+        setMyReportsOpen(true);
+        setLoadingMyReports(true);
+        try {
+            const res = await axios.get<{ items?: typeof myReports }>(config.myReportsUrl || '/_qa/my-reports');
+            setMyReports(res.data?.items ?? []);
+        } catch {
+            showNotice('Could not load your submitted reports.');
+        } finally {
+            setLoadingMyReports(false);
+        }
+    };
+
+    const handleMyReportAction = async (reportId: number, action: 'verify' | 'reopen') => {
+        try {
+            let token = csrfTokenFromDom();
+            if (!token && config.csrfUrl) {
+                const csrfRes = await axios.get<{ csrf_token?: string }>(config.csrfUrl);
+                token = csrfRes.data?.csrf_token || '';
+            }
+            const base = (config.myReportsUrl || '/_qa/my-reports').replace(/\/$/, '');
+            const res = await axios.post<{ report?: { status: string } }>(
+                `${base}/${reportId}/verify`,
+                { action },
+                { headers: token ? { 'X-CSRF-TOKEN': token } : undefined },
+            );
+            const nextStatus = res.data?.report?.status || (action === 'verify' ? 'verified' : 'open');
+            setMyReports((prev) => prev.map((r) => (r.id === reportId ? { ...r, status: nextStatus } : r)));
+            showNotice(action === 'verify' ? 'Marked as Verified!' : 'Re-opened issue for review.');
+        } catch {
+            showNotice('Could not update report status.');
+        }
+    };
 
     const showNotice = useCallback((msg: string) => {
         setToastBanner(msg);
@@ -413,6 +489,46 @@ export default function QaReporterHost({
         },
         [hidePickerOverlay, triggerBackgroundScreenshot],
     );
+
+    const stopVideoClip = useCallback(async () => {
+        if (recordTimerRef.current !== null) {
+            window.clearInterval(recordTimerRef.current);
+            recordTimerRef.current = null;
+        }
+        const handle = recorderRef.current;
+        recorderRef.current = null;
+        setIsRecordingClip(false);
+        if (!handle) {
+            return;
+        }
+        const dataUrl = await handle.stop();
+        if (dataUrl) {
+            setVideoDataUrl(dataUrl);
+            showNotice('Recorded screen clip attached.');
+        }
+        openReportModal();
+    }, [openReportModal, showNotice]);
+
+    const startVideoClip = async () => {
+        setMenuOpen(false);
+        const handle = await startTabVideoRecording();
+        if (!handle) {
+            showNotice('Screen recording cancelled or unsupported in this browser.');
+            return;
+        }
+        recorderRef.current = handle;
+        setIsRecordingClip(true);
+        setRecordSeconds(0);
+        recordTimerRef.current = window.setInterval(() => {
+            setRecordSeconds((prev) => {
+                if (prev >= 44) {
+                    void stopVideoClip();
+                    return 45;
+                }
+                return prev + 1;
+            });
+        }, 1000);
+    };
 
     const handleSelectHoveredTarget = useCallback(
         (target: Element, copyOnly: boolean) => {
@@ -863,6 +979,7 @@ export default function QaReporterHost({
                 console_errors: getCapturedConsoleErrors(),
                 network_calls: getCapturedNetworkCalls(),
                 screenshot_data_url: screenshotUrl,
+                video_data_url: videoDataUrl,
             };
 
             let csrfToken = csrfTokenFromDom();
@@ -896,6 +1013,7 @@ export default function QaReporterHost({
             setTitle('');
             setDescription('');
             setPickedElement(null);
+            setVideoDataUrl(null);
             setStudioOpen(false);
             setAnnotationHistory([]);
         } catch (err: unknown) {
@@ -1077,6 +1195,22 @@ export default function QaReporterHost({
                         >
                             <Crosshair className="h-3.5 w-3.5 text-blue-500" />
                             <span>Pick Element / Component</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => void startVideoClip()}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                            <Video className="h-3.5 w-3.5 text-purple-500" />
+                            <span>Record Screen Clip (45s)</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => void loadMyReports()}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                            <ClipboardList className="h-3.5 w-3.5 text-amber-500" />
+                            <span>My Submitted Reports</span>
                         </button>
                         <a
                             href={config.triageUrl || '/_qa'}
@@ -1462,6 +1596,9 @@ export default function QaReporterHost({
                                         Page: <strong className="text-slate-900 dark:text-slate-200">{currentComponent || 'Page'}</strong>
                                     </span>
                                     <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">
+                                        Steps: <strong className="text-slate-900 dark:text-slate-200">{getCapturedBreadcrumbs().length}</strong>
+                                    </span>
+                                    <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">
                                         API calls: <strong className="text-slate-900 dark:text-slate-200">{recentNetwork.length}</strong>
                                         {failedCount > 0 && <span className="text-rose-500"> ({failedCount} failed)</span>}
                                     </span>
@@ -1471,6 +1608,19 @@ export default function QaReporterHost({
                                             {recentErrors.length}
                                         </strong>
                                     </span>
+                                    {videoDataUrl && (
+                                        <span className="inline-flex items-center gap-1 rounded-lg bg-purple-500/15 px-2 py-1 text-purple-600 dark:text-purple-300 font-semibold">
+                                            <Video className="h-3 w-3" />
+                                            <span>Screen clip ready</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => setVideoDataUrl(null)}
+                                                className="ml-1 text-rose-500 hover:underline cursor-pointer"
+                                            >
+                                                ×
+                                            </button>
+                                        </span>
+                                    )}
                                 </div>
 
                                 <div className="flex items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-800 pt-3">
@@ -1639,6 +1789,135 @@ export default function QaReporterHost({
                                         Stamp
                                     </button>
                                 </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* 1-Click Crash Report Toast */}
+            {crashBanner && !isOpen && (
+                <div className="fixed bottom-16 right-4 z-[99995] flex max-w-sm items-center gap-2.5 rounded-2xl border border-rose-500/40 bg-slate-950 p-3 text-xs text-white shadow-2xl">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+                    <div className="min-w-0 flex-1">
+                        <div className="font-bold text-rose-300">
+                            {crashBanner.kind === 'api_500' ? 'Server Error Detected' : 'Runtime Exception Detected'}
+                        </div>
+                        <div className="truncate text-[11px] text-slate-300">{crashBanner.summary}</div>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            const captured = crashBanner;
+                            setCrashBanner(null);
+                            setSeverity(captured.kind === 'api_500' ? 'critical' : 'high');
+                            setCategory(captured.kind === 'api_500' ? 'api' : 'bug');
+                            setTitle(captured.summary.slice(0, 120));
+                            if (captured.detail) {
+                                setDescription(captured.detail);
+                            }
+                            openReportModal();
+                        }}
+                        className="shrink-0 rounded-xl bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                    >
+                        Report
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setCrashBanner(null)}
+                        className="rounded-lg p-1 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                        <X className="h-3.5 w-3.5" />
+                    </button>
+                </div>
+            )}
+
+            {/* Active Screen Recording Floating Bar */}
+            {isRecordingClip && (
+                <div className="fixed top-4 left-1/2 z-[2147483647] -translate-x-1/2 flex items-center gap-3 rounded-full border border-rose-500/40 bg-slate-950 px-4 py-2 text-xs font-semibold text-white shadow-2xl">
+                    <span className="h-2.5 w-2.5 rounded-full bg-rose-500 animate-ping" />
+                    <span>Recording Clip ({recordSeconds}s / 45s)</span>
+                    <button
+                        type="button"
+                        onClick={() => void stopVideoClip()}
+                        className="rounded-full bg-rose-600 px-3 py-1 text-[11px] hover:bg-rose-500 cursor-pointer"
+                    >
+                        Stop & Attach
+                    </button>
+                </div>
+            )}
+
+            {/* Tester / Client My Submitted Reports Drawer */}
+            {myReportsOpen && (
+                <div className="fixed inset-0 z-[99998] flex items-center justify-center bg-black/60 p-3 sm:p-4 backdrop-blur-sm">
+                    <div className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141926] text-slate-900 dark:text-slate-100 shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
+                            <div className="flex items-center gap-2">
+                                <ClipboardList className="h-4 w-4 text-amber-500" />
+                                <h3 className="text-sm font-bold">My Submitted QA Reports</h3>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setMyReportsOpen(false)}
+                                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto p-4 space-y-2.5 text-xs">
+                            {loadingMyReports ? (
+                                <div className="flex items-center justify-center py-10 text-slate-500 gap-2">
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                    <span>Loading your reports...</span>
+                                </div>
+                            ) : myReports.length === 0 ? (
+                                <div className="py-10 text-center text-slate-500">
+                                    You haven&apos;t submitted any reports in this session yet.
+                                </div>
+                            ) : (
+                                myReports.map((item) => (
+                                    <div
+                                        key={item.id}
+                                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-3 space-y-2"
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
+                                                {item.reference}
+                                            </span>
+                                            <span className="rounded-md border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[10px] font-bold uppercase">
+                                                {item.status.replace('_', ' ')}
+                                            </span>
+                                        </div>
+                                        <div className="font-semibold text-sm">{item.title}</div>
+                                        {item.resolution_notes && (
+                                            <div className="rounded-lg bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                                                Dev note ({item.resolved_by || 'Team'}): {item.resolution_notes}
+                                            </div>
+                                        )}
+                                        <div className="flex items-center gap-2 pt-1">
+                                            {item.status === 'resolved' && (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => void handleMyReportAction(item.id, 'verify')}
+                                                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                                                    >
+                                                        <CheckCircle2 className="h-3 w-3" />
+                                                        <span>Verify Fix ✓</span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => void handleMyReportAction(item.id, 'reopen')}
+                                                        className="rounded-lg border border-rose-500/40 px-2.5 py-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                                    >
+                                                        Still Broken (Re-open)
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+                                ))
                             )}
                         </div>
                     </div>

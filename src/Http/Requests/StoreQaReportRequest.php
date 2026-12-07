@@ -36,6 +36,7 @@ class StoreQaReportRequest extends FormRequest
             'console_errors' => ['nullable', 'array', 'max:60'],
             'network_calls' => ['nullable', 'array', 'max:60'],
             'screenshot_data_url' => ['nullable', 'string', 'max:8000000'],
+            'video_data_url' => ['nullable', 'string', 'max:24000000'],
         ];
     }
 

@@ -6,7 +6,11 @@ use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\ServiceProvider;
 use Inertia\Inertia;
 use Laravel\Mcp\Facades\Mcp;
+use SkillBloomer\QaReporter\Console\Commands\QaDoctorCommand;
+use SkillBloomer\QaReporter\Console\Commands\QaInstallCommand;
 use SkillBloomer\QaReporter\Console\Commands\QaListCommand;
+use SkillBloomer\QaReporter\Console\Commands\QaPromptCommand;
+use SkillBloomer\QaReporter\Console\Commands\QaPruneCommand;
 use SkillBloomer\QaReporter\Console\Commands\QaResolveCommand;
 use SkillBloomer\QaReporter\Console\Commands\QaShowCommand;
 use SkillBloomer\QaReporter\Http\Middleware\AttachQaRequestContext;
@@ -15,9 +19,11 @@ use SkillBloomer\QaReporter\Http\Middleware\EnsureQaTriageAccess;
 use SkillBloomer\QaReporter\Mcp\QaReporterMcpServer;
 use SkillBloomer\QaReporter\Services\DeviceContextResolver;
 use SkillBloomer\QaReporter\Services\LaravelLogExcerptService;
+use SkillBloomer\QaReporter\Services\LaravelRequestProfiler;
 use SkillBloomer\QaReporter\Services\PayloadRedactor;
 use SkillBloomer\QaReporter\Services\QaAccessGate;
 use SkillBloomer\QaReporter\Services\QaReportService;
+use SkillBloomer\QaReporter\Services\QaWebhookNotifier;
 use SkillBloomer\QaReporter\Services\SourceLocationResolver;
 
 class QaReporterServiceProvider extends ServiceProvider
@@ -29,6 +35,8 @@ class QaReporterServiceProvider extends ServiceProvider
         $this->app->singleton(PayloadRedactor::class);
         $this->app->singleton(DeviceContextResolver::class);
         $this->app->singleton(LaravelLogExcerptService::class);
+        $this->app->singleton(LaravelRequestProfiler::class);
+        $this->app->singleton(QaWebhookNotifier::class);
         $this->app->singleton(QaAccessGate::class);
         $this->app->singleton(SourceLocationResolver::class);
         $this->app->singleton(QaReportService::class);
@@ -44,8 +52,12 @@ class QaReporterServiceProvider extends ServiceProvider
             ], 'qa-reporter-config');
 
             $this->commands([
+                QaInstallCommand::class,
+                QaDoctorCommand::class,
+                QaPruneCommand::class,
                 QaListCommand::class,
                 QaShowCommand::class,
+                QaPromptCommand::class,
                 QaResolveCommand::class,
             ]);
         }

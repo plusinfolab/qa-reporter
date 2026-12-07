@@ -20,10 +20,27 @@ export interface CapturedConsoleError {
     timestamp: string;
 }
 
+export interface CapturedBreadcrumb {
+    type: 'click' | 'navigate' | 'submit' | 'input' | 'error';
+    label: string;
+    target?: string | null;
+    path?: string | null;
+    timestamp: string;
+}
+
+export interface CrashSignal {
+    summary: string;
+    detail?: string;
+    kind: 'api_500' | 'js_error';
+}
+
 export interface QaReporterConfig {
     enabled: boolean;
+    appName?: string;
+    editor?: string;
     submitUrl?: string;
     csrfUrl?: string;
+    myReportsUrl?: string;
     triageUrl?: string;
     canAccessTriage?: boolean;
     environment?: string;
@@ -36,15 +53,18 @@ export interface QaReporterConfig {
 }
 
 const MAX_ITEMS = 40;
+const MAX_BREADCRUMBS = 35;
 const networkBuffer: CapturedNetworkCall[] = [];
 const consoleBuffer: CapturedConsoleError[] = [];
+const breadcrumbBuffer: CapturedBreadcrumb[] = [];
+const crashListeners = new Set<(signal: CrashSignal) => void>();
 let installed = false;
 let lastRequestId: string | null = null;
 
-function pushLimited<T>(list: T[], item: T): void {
+function pushLimited<T>(list: T[], item: T, limit = MAX_ITEMS): void {
     list.push(item);
-    if (list.length > MAX_ITEMS) {
-        list.splice(0, list.length - MAX_ITEMS);
+    if (list.length > limit) {
+        list.splice(0, list.length - limit);
     }
 }
 
@@ -64,7 +84,10 @@ export function sanitizeText(value: unknown, maxLen = 800): string {
 
     const redacted = (raw || '')
         .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
-        .replace(/(["']?(?:password|secret|token|api[_-]?key|authorization|cookie|xsrf|csrf)["']?\s*[:=]\s*["']?)([^"'\s,&;]+)/gi, '$1[REDACTED]');
+        .replace(
+            /(["']?(?:password|secret|token|api[_-]?key|authorization|cookie|xsrf|csrf)["']?\s*[:=]\s*["']?)([^"'\s,&;]+)/gi,
+            '$1[REDACTED]',
+        );
 
     return redacted.length > maxLen ? `${redacted.slice(0, maxLen)}…` : redacted;
 }
@@ -83,6 +106,31 @@ function parseUrlString(input: RequestInfo | URL): string {
     return input?.url || '';
 }
 
+function emitCrashSignal(signal: CrashSignal): void {
+    crashListeners.forEach((listener) => {
+        try {
+            listener(signal);
+        } catch {
+            // Isolate crash listener errors.
+        }
+    });
+}
+
+export function subscribeCrashSignals(listener: (signal: CrashSignal) => void): () => void {
+    crashListeners.add(listener);
+    return () => {
+        crashListeners.delete(listener);
+    };
+}
+
+export function recordBreadcrumb(entry: CapturedBreadcrumb): void {
+    pushLimited(breadcrumbBuffer, entry, MAX_BREADCRUMBS);
+}
+
+export function getCapturedBreadcrumbs(): CapturedBreadcrumb[] {
+    return [...breadcrumbBuffer];
+}
+
 export function recordNetworkCall(entry: CapturedNetworkCall): void {
     if (isSelfQaUrl(entry.url)) {
         return;
@@ -91,10 +139,31 @@ export function recordNetworkCall(entry: CapturedNetworkCall): void {
         lastRequestId = entry.request_id;
     }
     pushLimited(networkBuffer, entry);
+
+    if ((entry.status ?? 0) >= 500) {
+        recordBreadcrumb({
+            type: 'error',
+            label: `${entry.method} ${entry.url} -> HTTP ${entry.status}`,
+            path: typeof window !== 'undefined' ? window.location.pathname : null,
+            timestamp: entry.timestamp,
+        });
+        emitCrashSignal({
+            kind: 'api_500',
+            summary: `${entry.method} ${entry.url} returned HTTP ${entry.status}`,
+            detail: entry.error_excerpt || undefined,
+        });
+    }
 }
 
 export function recordConsoleError(entry: CapturedConsoleError): void {
     pushLimited(consoleBuffer, entry);
+    if (entry.level === 'exception' || entry.level === 'rejection') {
+        emitCrashSignal({
+            kind: 'js_error',
+            summary: entry.message,
+            detail: entry.source,
+        });
+    }
 }
 
 export function getCapturedNetworkCalls(): CapturedNetworkCall[] {
@@ -109,11 +178,34 @@ export function getLastRequestId(): string | null {
     return lastRequestId;
 }
 
+function describeClickedElement(target: Element): { label: string; selectorHint: string } {
+    const interactive = target.closest('button, a, [role="button"], [role="tab"], input, select, summary') || target;
+    const tag = interactive.tagName.toLowerCase();
+    const aria = interactive.getAttribute('aria-label');
+    const nameAttr = interactive.getAttribute('name');
+    const text = interactive.childElementCount <= 4 ? (interactive.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const rawLabel = aria || text || nameAttr || tag;
+    const label = sanitizeText(rawLabel, 55);
+    const idPart = interactive.id ? `#${interactive.id}` : '';
+
+    return {
+        label: label || `<${tag}>`,
+        selectorHint: `${tag}${idPart}`,
+    };
+}
+
 export function installQaTelemetry(): void {
     if (typeof window === 'undefined' || installed) {
         return;
     }
     installed = true;
+
+    recordBreadcrumb({
+        type: 'navigate',
+        label: `Loaded ${window.location.pathname}`,
+        path: window.location.pathname,
+        timestamp: new Date().toISOString(),
+    });
 
     const originalError = console.error.bind(console);
     console.error = (...args: unknown[]) => {
@@ -143,17 +235,62 @@ export function installQaTelemetry(): void {
             level: 'exception',
             message: sanitizeText(event.message || 'Uncaught window error'),
             source: event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : undefined,
-            stack: event.error?.stack ? sanitizeText(event.error.stack, 1200) : undefined,
             timestamp: new Date().toISOString(),
         });
     });
 
     window.addEventListener('unhandledrejection', (event) => {
-        const reason = event.reason;
         recordConsoleError({
             level: 'rejection',
-            message: sanitizeText(reason),
-            stack: reason instanceof Error && reason.stack ? sanitizeText(reason.stack, 1200) : undefined,
+            message: sanitizeText(event.reason || 'Unhandled promise rejection'),
+            timestamp: new Date().toISOString(),
+        });
+    });
+
+    // Sanitized UI Breadcrumbs (captures action flow without logging sensitive input values)
+    document.addEventListener(
+        'click',
+        (event) => {
+            const target = event.target instanceof Element ? event.target : null;
+            if (!target || target.closest('[data-qa-reporter-ignore="true"]')) {
+                return;
+            }
+            const { label, selectorHint } = describeClickedElement(target);
+            recordBreadcrumb({
+                type: 'click',
+                label: `Clicked "${label}"`,
+                target: selectorHint,
+                path: window.location.pathname,
+                timestamp: new Date().toISOString(),
+            });
+        },
+        { capture: true, passive: true },
+    );
+
+    document.addEventListener(
+        'submit',
+        (event) => {
+            const form = event.target instanceof HTMLFormElement ? event.target : null;
+            if (!form || form.closest('[data-qa-reporter-ignore="true"]')) {
+                return;
+            }
+            const action = form.getAttribute('action') || window.location.pathname;
+            recordBreadcrumb({
+                type: 'submit',
+                label: `Submitted form (${sanitizeText(action, 60)})`,
+                target: form.id ? `form#${form.id}` : 'form',
+                path: window.location.pathname,
+                timestamp: new Date().toISOString(),
+            });
+        },
+        { capture: true, passive: true },
+    );
+
+    window.addEventListener('popstate', () => {
+        recordBreadcrumb({
+            type: 'navigate',
+            label: `Navigated to ${window.location.pathname}`,
+            path: window.location.pathname,
             timestamp: new Date().toISOString(),
         });
     });
@@ -162,41 +299,38 @@ export function installQaTelemetry(): void {
         const originalFetch = window.fetch.bind(window);
         window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
             const url = parseUrlString(input);
+            const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
             if (isSelfQaUrl(url)) {
                 return originalFetch(input, init);
             }
 
-            const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
             const started = performance.now();
-
             try {
-                const response = await originalFetch(input, init);
-                const requestId = response.headers.get('X-Request-Id');
+                const res = await originalFetch(input, init);
+                const durationMs = Math.round(performance.now() - started);
+                const reqId = res.headers.get('X-Request-Id');
                 let errorExcerpt: string | null = null;
-
-                if (!response.ok) {
+                if (!res.ok) {
                     try {
-                        const clone = response.clone();
-                        const text = await clone.text();
-                        errorExcerpt = sanitizeText(text, 500);
+                        errorExcerpt = sanitizeText(await res.clone().text(), 500);
                     } catch {
-                        errorExcerpt = null;
+                        errorExcerpt = `HTTP ${res.status}`;
                     }
                 }
 
                 recordNetworkCall({
                     method,
                     url: sanitizeText(url, 300),
-                    status: response.status,
-                    ok: response.ok,
-                    duration_ms: Math.round(performance.now() - started),
-                    request_id: requestId,
+                    status: res.status,
+                    ok: res.ok,
+                    duration_ms: durationMs,
+                    request_id: reqId,
                     error_excerpt: errorExcerpt,
                     source: 'fetch',
                     timestamp: new Date().toISOString(),
                 });
 
-                return response;
+                return res;
             } catch (error) {
                 recordNetworkCall({
                     method,
@@ -278,6 +412,7 @@ export function collectDeviceContext(): Record<string, unknown> {
         theme,
         connection: navConnection?.effectiveType || null,
         user_agent: navigator.userAgent,
+        breadcrumbs: getCapturedBreadcrumbs(),
     };
 }
 

@@ -99,6 +99,87 @@ export async function captureBrowserTabFrame(): Promise<string | null> {
     }
 }
 
+export interface TabRecorderHandle {
+    stop: () => Promise<string | null>;
+    cancel: () => void;
+}
+
+export async function startTabVideoRecording(): Promise<TabRecorderHandle | null> {
+    if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices?.getDisplayMedia ||
+        typeof MediaRecorder === 'undefined'
+    ) {
+        return null;
+    }
+
+    try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: { ideal: 24, max: 30 } },
+            audio: false,
+        });
+
+        const chunks: BlobPart[] = [];
+        const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+            ? 'video/webm;codecs=vp9'
+            : MediaRecorder.isTypeSupported('video/webm')
+              ? 'video/webm'
+              : '';
+
+        const recorder = mimeType ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 900_000 }) : new MediaRecorder(stream);
+
+        recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) {
+                chunks.push(ev.data);
+            }
+        };
+
+        recorder.start(500);
+
+        const cleanupTracks = () => {
+            stream.getTracks().forEach((t) => t.stop());
+        };
+
+        const stop = (): Promise<string | null> =>
+            new Promise((resolve) => {
+                if (recorder.state === 'inactive') {
+                    cleanupTracks();
+                    resolve(null);
+                    return;
+                }
+
+                recorder.onstop = () => {
+                    cleanupTracks();
+                    const blob = new Blob(chunks, { type: recorder.mimeType || 'video/webm' });
+                    if (blob.size > 11 * 1024 * 1024) {
+                        resolve(null);
+                        return;
+                    }
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+                    reader.onerror = () => resolve(null);
+                    reader.readAsDataURL(blob);
+                };
+
+                recorder.stop();
+            });
+
+        const cancel = () => {
+            try {
+                if (recorder.state !== 'inactive') {
+                    recorder.stop();
+                }
+            } finally {
+                cleanupTracks();
+            }
+        };
+
+        return { stop, cancel };
+    } catch {
+        return null;
+    }
+}
+
 export function readImageFileAsDataUrl(file: File): Promise<string | null> {
     return new Promise((resolve) => {
         if (!file.type.startsWith('image/')) {

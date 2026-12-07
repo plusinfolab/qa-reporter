@@ -41,6 +41,9 @@ class DeviceContextResolver
                 'theme' => $clientDevice['theme'] ?? null,
                 'connection' => $clientDevice['connection'] ?? null,
                 'referrer' => $request->headers->get('referer'),
+                'breadcrumbs' => is_array($clientDevice['breadcrumbs'] ?? null) && $clientDevice['breadcrumbs'] !== []
+                    ? array_slice($clientDevice['breadcrumbs'], -35)
+                    : null,
             ], static fn (mixed $value): bool => $value !== null && $value !== ''),
         ];
     }

@@ -115,6 +115,24 @@ function isUsefulComponentName(name: string | null): name is string {
     return name.length > 1;
 }
 
+function readDataQaSourceAttribute(element: Element): PickedElementContext['debug_source'] {
+    const tagged = element.closest('[data-qa-file]');
+    const raw = tagged?.getAttribute('data-qa-file');
+    if (!raw) {
+        return null;
+    }
+
+    const lastColon = raw.lastIndexOf(':');
+    if (lastColon > 0 && /^\d+$/.test(raw.slice(lastColon + 1))) {
+        return {
+            fileName: raw.slice(0, lastColon),
+            lineNumber: Number(raw.slice(lastColon + 1)),
+        };
+    }
+
+    return { fileName: raw };
+}
+
 function extractReactMetadata(
     element: Element,
     maxComponents = 6,
@@ -125,7 +143,7 @@ function extractReactMetadata(
 } {
     let fiber = findReactFiber(element);
     const components: string[] = [];
-    let debugSource: PickedElementContext['debug_source'] = null;
+    let debugSource: PickedElementContext['debug_source'] = readDataQaSourceAttribute(element);
     let steps = 0;
 
     while (fiber && steps < maxHops) {

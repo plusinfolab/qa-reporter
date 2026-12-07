@@ -23,13 +23,21 @@ Route::middleware([EnsureQaEnabled::class, 'web'])
             ->middleware('throttle:'.$rateLimit.',1')
             ->name('reports.store');
 
+        Route::get('my-reports', [QaReportController::class, 'myReports'])->name('my-reports.index');
+        Route::post('my-reports/{reportId}/verify', [QaReportController::class, 'verifyOwnReport'])
+            ->whereNumber('reportId')
+            ->name('my-reports.verify');
+
         Route::middleware(EnsureQaTriageAccess::class)->group(function (): void {
             Route::get('/', [QaTriageController::class, 'index'])->name('triage');
             Route::get('reports', fn () => redirect()->route('qa-reporter.triage'))->name('reports.legacy');
+            Route::get('api/stats', [QaReportController::class, 'stats'])->name('api.stats');
             Route::get('api/reports', [QaReportController::class, 'index'])->name('api.reports.index');
             Route::get('api/reports/{reportId}', [QaReportController::class, 'show'])->whereNumber('reportId')->name('api.reports.show');
             Route::patch('api/reports/{reportId}', [QaReportController::class, 'update'])->whereNumber('reportId')->name('api.reports.update');
+            Route::post('api/reports/{reportId}/comment', [QaReportController::class, 'comment'])->whereNumber('reportId')->name('api.reports.comment');
             Route::get('reports/{reportId}/prompt', [QaReportController::class, 'prompt'])->whereNumber('reportId')->name('reports.prompt');
             Route::get('reports/{reportId}/screenshot', [QaReportController::class, 'screenshot'])->whereNumber('reportId')->name('reports.screenshot');
+            Route::get('reports/{reportId}/video', [QaReportController::class, 'video'])->whereNumber('reportId')->name('reports.video');
         });
     });

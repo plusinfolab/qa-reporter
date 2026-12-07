@@ -60,9 +60,12 @@ class QaTriageController extends Controller
             'selected' => $selected ? [
                 'report' => $selected,
                 'screenshot_url' => $selected->screenshotUrl(),
+                'video_url' => $selected->videoUrl(),
                 'agent_markdown' => $selected->toAgentMarkdown(),
             ] : null,
             'prefix' => '/'.trim((string) config('qa-reporter.route_prefix', '_qa'), '/'),
+            'appName' => (string) config('qa-reporter.app_name', config('app.name', 'Application')),
+            'editor' => (string) config('qa-reporter.editor', 'vscode'),
             'actor' => $this->gate->resolveReporter($request),
             'environment' => app()->environment(),
             'statuses' => QaIssueReport::STATUSES,

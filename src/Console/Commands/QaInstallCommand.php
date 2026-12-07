@@ -1,0 +1,84 @@
+<?php
+
+namespace SkillBloomer\QaReporter\Console\Commands;
+
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+
+class QaInstallCommand extends Command
+{
+    protected $signature = 'qa:install
+        {--publish : Publish config/qa-reporter.php to application config/}
+        {--migrate : Run pending package migrations}
+        {--write-env : Append generated QA_REPORTER_TRIAGE_PASSCODE and QA_REPORTER_API_TOKEN to .env if missing}';
+
+    protected $description = 'Configure QA Reporter migrations, secure tokens, and display AI MCP setup snippets.';
+
+    public function handle(): int
+    {
+        if ($this->option('publish')) {
+            $this->call('vendor:publish', [
+                '--tag' => 'qa-reporter-config',
+                '--force' => false,
+            ]);
+        }
+
+        if ($this->option('migrate')) {
+            $this->call('migrate', ['--no-interaction' => true]);
+        }
+
+        $passcode = (string) config('qa-reporter.triage_passcode', '');
+        $apiToken = (string) config('qa-reporter.api_token', '');
+        $generatedPasscode = $passcode !== '' ? $passcode : 'qa-'.Str::random(12);
+        $generatedToken = $apiToken !== '' ? $apiToken : 'qat_'.Str::random(32);
+
+        if ($this->option('write-env') && File::isFile(base_path('.env'))) {
+            $envContent = File::get(base_path('.env'));
+            $appends = [];
+            if (! str_contains($envContent, 'QA_REPORTER_TRIAGE_PASSCODE=')) {
+                $appends[] = 'QA_REPORTER_TRIAGE_PASSCODE='.$generatedPasscode;
+            }
+            if (! str_contains($envContent, 'QA_REPORTER_API_TOKEN=')) {
+                $appends[] = 'QA_REPORTER_API_TOKEN='.$generatedToken;
+            }
+            if ($appends !== []) {
+                File::append(base_path('.env'), "\n".implode("\n", $appends)."\n");
+                $this->info('Appended QA_REPORTER credentials to .env');
+            } else {
+                $this->line('.env already defines QA_REPORTER credentials.');
+            }
+        }
+
+        $prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');
+
+        $this->newLine();
+        $this->info('QA Reporter setup summary:');
+        $this->table(
+            ['Setting', 'Value'],
+            [
+                ['Triage Board URL', url('/'.$prefix)],
+                ['HTTP MCP Endpoint', url('/'.$prefix.'/mcp')],
+                ['Local Artisan MCP Command', 'php artisan mcp:start qa-reporter'],
+                ['Tables Migrated', Schema::hasTable('qa_issue_reports') ? 'Yes' : 'No (run php artisan migrate)'],
+                ['Recommended Passcode', $generatedPasscode],
+                ['Recommended API Bearer Token', $generatedToken],
+            ]
+        );
+
+        $mcpConfig = [
+            'mcpServers' => [
+                'qa-reporter' => [
+                    'command' => 'php',
+                    'args' => ['artisan', 'mcp:start', 'qa-reporter'],
+                ],
+            ],
+        ];
+
+        $this->line('MCP Client Config (.mcp.json / Cursor / Claude / Antigravity):');
+        $this->line((string) json_encode($mcpConfig, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+
+        return self::SUCCESS;
+    }
+}

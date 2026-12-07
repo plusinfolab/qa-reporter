@@ -10,10 +10,11 @@ class QaResolveCommand extends Command
 {
     protected $signature = 'qa:resolve
         {identifier : Report ID or reference (e.g. QA-0001)}
-        {--status=resolved : Target status (resolved, verified, in_progress, wont_fix)}
+        {--status=resolved : Target status (resolved, verified, in_progress, wont_fix, open)}
         {--note= : Resolution summary or fix notes}
         {--commit= : Git commit hash or PR reference}
-        {--by=AI Agent : Name of resolver recorded in accountability audit}';
+        {--git : Auto-detect current git HEAD short SHA when --commit is omitted}
+        {--by= : Name of resolver recorded in accountability audit}';
 
     protected $description = 'Update a QA report status and record resolution accountability.';
 
@@ -27,16 +28,30 @@ class QaResolveCommand extends Command
         }
 
         $report = $service->findByIdentifier((string) $this->argument('identifier'));
-        $actor = (string) ($this->option('by') ?: 'AI Agent');
+
+        $actor = trim((string) ($this->option('by') ?? ''));
+        if ($actor === '') {
+            $gitAuthor = trim((string) @shell_exec('git config user.name 2>/dev/null'));
+            $actor = $gitAuthor !== '' ? $gitAuthor : 'AI Agent';
+        }
+
+        $commit = $this->option('commit');
+        if (($commit === null || $commit === '') && $this->option('git')) {
+            $sha = trim((string) @shell_exec('git rev-parse --short HEAD 2>/dev/null'));
+            if ($sha !== '' && preg_match('/^[0-9a-f]{6,40}$/i', $sha) === 1) {
+                $commit = $sha;
+            }
+        }
 
         $updated = $service->updateReport($report, [
             'status' => $status,
             'resolved_by' => $actor,
-            'resolution_commit' => $this->option('commit'),
+            'resolution_commit' => $commit,
             'resolution_notes' => $this->option('note'),
         ], $actor, 'cli_agent');
 
-        $this->info("Updated {$updated->reference} -> {$updated->status} (by {$actor}).");
+        $commitLabel = $updated->resolution_commit ? " @ {$updated->resolution_commit}" : '';
+        $this->info("Updated {$updated->reference} -> {$updated->status} (by {$actor}{$commitLabel}).");
 
         return self::SUCCESS;
     }

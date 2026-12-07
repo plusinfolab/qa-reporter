@@ -7,6 +7,7 @@ use Illuminate\Routing\Route;
 use Illuminate\Support\Facades\File;
 use ReflectionFunction;
 use ReflectionMethod;
+use SkillBloomer\QaReporter\Models\QaIssueReport;
 
 /**
  * Resolves real editor file paths and line numbers for an issue report:
@@ -44,21 +45,28 @@ class SourceLocationResolver
         if ($inertiaComponent !== null && $inertiaComponent !== '') {
             $pageFile = $this->findInertiaPageFile($inertiaComponent);
             $result['frontend_page'] = $pageFile;
+            $result['frontend_page_ide_url'] = QaIssueReport::ideLink($pageFile);
             $result['frontend_layout'] = $this->guessLayoutFile($inertiaComponent);
 
             if ($pageFile !== null) {
                 $imports = $this->extractFrontendImports($pageFile);
                 $result['candidate_components'] = array_slice($imports, 0, 12);
-                $result['matched_component'] = $this->pinpointComponentMatch(
+                $matched = $this->pinpointComponentMatch(
                     array_merge([$pageFile], $imports),
                     $elementContext,
                 );
+                if ($matched !== null) {
+                    $matched['ide_url'] = QaIssueReport::ideLink($matched['file'], $matched['line']);
+                }
+                $result['matched_component'] = $matched;
             }
         }
 
         $routeMatch = $this->resolveBackendRoute($pageUrl, $routeName);
         if ($routeMatch !== null) {
-            $result['backend_controller'] = $routeMatch['controller'];
+            $ctrl = $routeMatch['controller'];
+            $ctrl['ide_url'] = QaIssueReport::ideLink($ctrl['file'] ?? null, $ctrl['start_line'] ?? null);
+            $result['backend_controller'] = $ctrl;
             $result['form_requests'] = $routeMatch['form_requests'];
         }
 

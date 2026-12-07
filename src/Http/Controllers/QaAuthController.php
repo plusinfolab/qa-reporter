@@ -20,6 +20,7 @@ class QaAuthController extends Controller
         return Inertia::render('qa-reporter/TriageLogin', [
             'hasPasscodeConfigured' => (string) config('qa-reporter.triage_passcode', '') !== '',
             'prefix' => '/'.trim((string) config('qa-reporter.route_prefix', '_qa'), '/'),
+            'appName' => (string) config('qa-reporter.app_name', config('app.name', 'Application')),
             'environment' => app()->environment(),
         ]);
     }

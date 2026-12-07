@@ -29,7 +29,21 @@ return [
 
     'screenshot_directory' => 'qa-reporter/screenshots',
 
+    'video_directory' => 'qa-reporter/videos',
+
+    'app_name' => env('QA_REPORTER_APP_NAME', env('APP_NAME', 'Application')),
+
+    'editor' => env('QA_REPORTER_EDITOR', 'vscode'),
+
     'log_excerpt_lines' => (int) env('QA_REPORTER_LOG_LINES', 60),
+
+    'capture_sql_telemetry' => (bool) env('QA_REPORTER_CAPTURE_SQL', true),
+
+    'deduplicate_window_minutes' => (int) env('QA_REPORTER_DEDUP_MINUTES', 0),
+
+    'webhook_url' => env('QA_REPORTER_WEBHOOK_URL', ''),
+
+    'webhook_events' => ['created', 'resolved'],
 
     /*
     |--------------------------------------------------------------------------
@@ -70,6 +84,8 @@ return [
     'submit_per_minute' => (int) env('QA_REPORTER_SUBMIT_RATE', 15),
 
     'max_screenshot_kb' => (int) env('QA_REPORTER_MAX_SCREENSHOT_KB', 4096),
+
+    'max_video_kb' => (int) env('QA_REPORTER_MAX_VIDEO_KB', 12288),
 
     'sensitive_keys' => [
         'password',

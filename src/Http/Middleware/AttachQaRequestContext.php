@@ -7,6 +7,7 @@ use Illuminate\Foundation\Vite;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use SkillBloomer\QaReporter\Services\LaravelRequestProfiler;
 use SkillBloomer\QaReporter\Services\QaAccessGate;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -19,6 +20,7 @@ class AttachQaRequestContext
 {
     public function __construct(
         private readonly QaAccessGate $gate,
+        private readonly LaravelRequestProfiler $profiler,
     ) {}
 
     public function handle(Request $request, Closure $next): Response
@@ -31,8 +33,18 @@ class AttachQaRequestContext
         $request->attributes->set('qa_request_id', $requestId);
         Log::withContext(['request_id' => $requestId]);
 
+        $prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');
+        $shouldProfile = ! $request->is($prefix, $prefix.'/*');
+        if ($shouldProfile) {
+            $this->profiler->beginRequest($requestId);
+        }
+
         $response = $next($request);
         $response->headers->set('X-Request-Id', $requestId);
+
+        if ($shouldProfile) {
+            $this->profiler->flushRequest($requestId);
+        }
 
         $this->injectStandaloneWidgetIfNeeded($request, $response);
 

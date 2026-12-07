@@ -4,13 +4,14 @@ namespace SkillBloomer\QaReporter\Services;
 
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use SkillBloomer\QaReporter\Models\QaIssueEvent;
 use SkillBloomer\QaReporter\Models\QaIssueReport;
 
 /**
- * Shared business service for creating, querying, updating, and resolving
+ * Shared business service for creating, querying, updating, commenting, and resolving
  * QA issue reports across HTTP controllers, Artisan CLI, and MCP tools.
  */
 class QaReportService
@@ -21,6 +22,8 @@ class QaReportService
         private readonly PayloadRedactor $redactor,
         private readonly LaravelLogExcerptService $logExtractor,
         private readonly SourceLocationResolver $sourceResolver,
+        private readonly LaravelRequestProfiler $profiler,
+        private readonly QaWebhookNotifier $webhookNotifier,
     ) {}
 
     /**
@@ -43,13 +46,10 @@ class QaReportService
             ? (string) $data['request_id']
             : ($requestIds !== [] ? (string) end($requestIds) : ($request->attributes->get('qa_request_id') ?: null));
 
-        $screenshotPath = $this->storeScreenshot((string) ($data['screenshot_data_url'] ?? ''));
-
-        $reporterName = $reporter['name'] ?? (! empty($data['reporter_name']) ? (string) $data['reporter_name'] : 'Guest Reporter');
-        $reporterEmail = $reporter['email'] ?? (! empty($data['reporter_email']) ? (string) $data['reporter_email'] : null);
-
         $elementContext = $this->redactor->redactArray((array) ($data['element_context'] ?? []));
+        $consoleErrors = $this->redactor->redactArray((array) ($data['console_errors'] ?? []));
         $pageState = $this->redactor->redactArray((array) ($data['page_state'] ?? []));
+
         $sourceContext = $this->sourceResolver->resolve(
             (string) $data['page_url'],
             isset($data['route_name']) ? (string) $data['route_name'] : null,
@@ -58,18 +58,61 @@ class QaReportService
         );
         $pageState['source_context'] = $sourceContext;
 
+        $backendTrace = $this->profiler->retrieveForRequestIds($primaryRequestId, $requestIds);
+        if ($backendTrace !== null) {
+            $pageState['backend_trace'] = $this->redactor->redactArray($backendTrace);
+        }
+
+        $fingerprint = $this->computeFingerprint($data, $elementContext, $consoleErrors, $networkCalls);
+        $dedupWindow = max(0, (int) config('qa-reporter.deduplicate_window_minutes', 0));
+
+        $reporterName = $reporter['name'] ?? (! empty($data['reporter_name']) ? (string) $data['reporter_name'] : 'Guest Reporter');
+        $reporterEmail = $reporter['email'] ?? (! empty($data['reporter_email']) ? (string) $data['reporter_email'] : null);
+        $reporterGuard = $reporter['guard'] ?? 'guest';
+
+        if ($dedupWindow > 0) {
+            $existing = QaIssueReport::query()
+                ->where('fingerprint', $fingerprint)
+                ->whereIn('status', [QaIssueReport::STATUS_OPEN, QaIssueReport::STATUS_IN_PROGRESS])
+                ->where('created_at', '>=', now()->subMinutes($dedupWindow))
+                ->latest('id')
+                ->first();
+
+            if ($existing !== null) {
+                $existing->increment('occurrence_count');
+                QaIssueEvent::query()->create([
+                    'qa_issue_report_id' => $existing->id,
+                    'event_type' => 're_reported',
+                    'actor_name' => $reporterName,
+                    'actor_type' => $reporterGuard,
+                    'note' => 'Duplicate signature reported: '.trim((string) $data['title']),
+                    'meta' => [
+                        'occurrence_count' => $existing->occurrence_count,
+                        'page_url' => (string) $data['page_url'],
+                    ],
+                ]);
+
+                return $existing->fresh(['events']) ?? $existing;
+            }
+        }
+
+        $screenshotPath = $this->storeScreenshot((string) ($data['screenshot_data_url'] ?? ''));
+        $videoPath = $this->storeVideo((string) ($data['video_data_url'] ?? ''));
+
         $report = QaIssueReport::query()->create([
             'title' => trim((string) $data['title']),
             'description' => isset($data['description']) ? trim((string) $data['description']) : null,
             'severity' => (string) ($data['severity'] ?? 'medium'),
             'status' => QaIssueReport::STATUS_OPEN,
             'category' => (string) ($data['category'] ?? 'bug'),
+            'fingerprint' => $fingerprint,
+            'occurrence_count' => 1,
             'environment' => app()->environment(),
             'page_url' => (string) $data['page_url'],
             'route_name' => $data['route_name'] ?? null,
             'inertia_component' => $data['inertia_component'] ?? null,
             'request_id' => $primaryRequestId,
-            'reporter_guard' => $reporter['guard'] ?? 'guest',
+            'reporter_guard' => $reporterGuard,
             'reporter_user_id' => $reporter['id'] ?? null,
             'reporter_name' => $reporterName,
             'reporter_email' => $reporterEmail,
@@ -77,13 +120,14 @@ class QaReportService
             'effective_owner_id' => $reporter['effective_owner_id'] ?? null,
             'reporter_ip' => $device['ip'],
             'device_summary' => $device['summary'],
-            'device_context' => $device['context'],
+            'device_context' => $this->redactor->redactArray($device['context']),
             'element_context' => $elementContext,
             'page_state' => $pageState,
-            'console_errors' => $this->redactor->redactArray((array) ($data['console_errors'] ?? [])),
+            'console_errors' => $consoleErrors,
             'network_calls' => $networkCalls,
             'server_log_excerpt' => $this->logExtractor->capture($primaryRequestId, $requestIds),
             'screenshot_path' => $screenshotPath,
+            'video_path' => $videoPath,
         ]);
 
         QaIssueEvent::query()->create([
@@ -96,8 +140,11 @@ class QaReportService
                 'severity' => $report->severity,
                 'category' => $report->category,
                 'has_screenshot' => $screenshotPath !== null,
+                'has_video' => $videoPath !== null,
             ],
         ]);
+
+        $this->webhookNotifier->notify('created', $report);
 
         return $report;
     }
@@ -110,12 +157,15 @@ class QaReportService
         $status = (string) ($filters['status'] ?? '');
         $severity = (string) ($filters['severity'] ?? '');
         $category = (string) ($filters['category'] ?? '');
+        $component = trim((string) ($filters['component'] ?? ''));
         $search = trim((string) ($filters['search'] ?? ''));
+        $sort = (string) ($filters['sort'] ?? 'latest');
 
-        return QaIssueReport::query()
+        $query = QaIssueReport::query()
             ->status($status)
             ->when($severity !== '' && $severity !== 'all', fn ($q) => $q->where('severity', $severity))
             ->when($category !== '' && $category !== 'all', fn ($q) => $q->where('category', $category))
+            ->when($component !== '', fn ($q) => $q->where('inertia_component', 'like', '%'.$component.'%'))
             ->when($search !== '', function ($q) use ($search): void {
                 $like = '%'.$search.'%';
                 $q->where(function ($inner) use ($like): void {
@@ -126,10 +176,18 @@ class QaReportService
                         ->orWhere('reporter_name', 'like', $like)
                         ->orWhere('reporter_email', 'like', $like);
                 });
-            })
-            ->latest('id')
-            ->paginate($perPage)
-            ->withQueryString();
+            });
+
+        if ($sort === 'severity') {
+            $query->orderByRaw("CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END ASC")
+                ->latest('id');
+        } elseif ($sort === 'occurrences') {
+            $query->orderByDesc('occurrence_count')->latest('id');
+        } else {
+            $query->latest('id');
+        }
+
+        return $query->paginate($perPage)->withQueryString();
     }
 
     public function findByIdentifier(string $identifier): QaIssueReport
@@ -142,6 +200,72 @@ class QaReportService
         return QaIssueReport::query()
             ->where('reference', strtoupper($trimmed))
             ->firstOrFail();
+    }
+
+    /**
+     * @return Collection<int, QaIssueReport>
+     */
+    public function findByFile(string $fileFragment, ?string $status = 'all', int $limit = 20): Collection
+    {
+        $needle = trim($fileFragment);
+        $query = QaIssueReport::query()->status($status)->latest('id');
+
+        if ($needle !== '') {
+            $like = '%'.$needle.'%';
+            $query->where(function ($q) use ($like): void {
+                $q->where('inertia_component', 'like', $like)
+                    ->orWhere('page_url', 'like', $like)
+                    ->orWhere('page_state', 'like', $like)
+                    ->orWhere('element_context', 'like', $like);
+            });
+        }
+
+        return $query->limit(min(50, max(1, $limit)))->get();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function stats(): array
+    {
+        $counts = [
+            'all' => QaIssueReport::query()->count(),
+            'open' => QaIssueReport::query()->where('status', QaIssueReport::STATUS_OPEN)->count(),
+            'in_progress' => QaIssueReport::query()->where('status', QaIssueReport::STATUS_IN_PROGRESS)->count(),
+            'resolved' => QaIssueReport::query()->where('status', QaIssueReport::STATUS_RESOLVED)->count(),
+            'verified' => QaIssueReport::query()->where('status', QaIssueReport::STATUS_VERIFIED)->count(),
+            'wont_fix' => QaIssueReport::query()->where('status', QaIssueReport::STATUS_WONT_FIX)->count(),
+            'critical_open' => QaIssueReport::query()
+                ->whereIn('status', [QaIssueReport::STATUS_OPEN, QaIssueReport::STATUS_IN_PROGRESS])
+                ->whereIn('severity', ['critical', 'high'])
+                ->count(),
+        ];
+
+        $bySeverity = QaIssueReport::query()
+            ->selectRaw('severity, count(*) as total')
+            ->whereIn('status', [QaIssueReport::STATUS_OPEN, QaIssueReport::STATUS_IN_PROGRESS])
+            ->groupBy('severity')
+            ->pluck('total', 'severity')
+            ->all();
+
+        $hotspots = QaIssueReport::query()
+            ->selectRaw('COALESCE(inertia_component, route_name, page_url) as target, count(*) as total')
+            ->whereIn('status', [QaIssueReport::STATUS_OPEN, QaIssueReport::STATUS_IN_PROGRESS])
+            ->groupBy('target')
+            ->orderByDesc('total')
+            ->limit(6)
+            ->get()
+            ->map(static fn ($row): array => [
+                'target' => $row->target,
+                'open_count' => (int) $row->total,
+            ])
+            ->all();
+
+        return [
+            'counts' => $counts,
+            'active_by_severity' => $bySeverity,
+            'hotspots' => $hotspots,
+        ];
     }
 
     /**
@@ -195,7 +319,66 @@ class QaReportService
             ], static fn (mixed $v): bool => $v !== null && $v !== ''),
         ]);
 
-        return $report->fresh(['events']) ?? $report;
+        $fresh = $report->fresh(['events']) ?? $report;
+
+        if ($oldStatus !== $newStatus && $isResolving) {
+            $this->webhookNotifier->notify('resolved', $fresh);
+        }
+
+        return $fresh;
+    }
+
+    public function addComment(
+        QaIssueReport $report,
+        string $comment,
+        string $actorName = 'Developer',
+        string $actorType = 'triage',
+        string $eventType = 'comment',
+    ): QaIssueEvent {
+        return QaIssueEvent::query()->create([
+            'qa_issue_report_id' => $report->id,
+            'event_type' => $eventType,
+            'actor_name' => $actorName,
+            'actor_type' => $actorType,
+            'note' => trim($comment),
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $elementContext
+     * @param  array<int, mixed>  $consoleErrors
+     * @param  array<int, mixed>  $networkCalls
+     */
+    private function computeFingerprint(
+        array $data,
+        array $elementContext,
+        array $consoleErrors,
+        array $networkCalls,
+    ): string {
+        $failedEndpoint = '';
+        foreach ($networkCalls as $call) {
+            if (is_array($call) && (((int) ($call['status'] ?? 0) >= 400) || (($call['ok'] ?? true) === false))) {
+                $failedEndpoint = ($call['method'] ?? '').':'.($call['url'] ?? '').':'.($call['status'] ?? '');
+                break;
+            }
+        }
+
+        $firstConsole = '';
+        if (isset($consoleErrors[0]) && is_array($consoleErrors[0])) {
+            $firstConsole = mb_substr((string) ($consoleErrors[0]['message'] ?? ''), 0, 120);
+        }
+
+        $parts = [
+            (string) ($data['inertia_component'] ?? ''),
+            (string) ($data['route_name'] ?? ''),
+            (string) ($elementContext['selector'] ?? ''),
+            $failedEndpoint,
+            $firstConsole,
+            $failedEndpoint === '' && $firstConsole === '' ? strtolower(trim((string) ($data['title'] ?? ''))) : '',
+        ];
+
+        return hash('sha256', implode('|', $parts));
     }
 
     private function storeScreenshot(string $dataUrl): ?string
@@ -219,9 +402,39 @@ class QaReportService
             return null;
         }
 
+        $disk = (string) config('qa-reporter.storage_disk', 'local');
         $dir = trim((string) config('qa-reporter.screenshot_directory', 'qa-reporter/screenshots'), '/');
         $path = $dir.'/'.date('Y-m').'/'.Str::uuid().'.'.$extension;
+
+        Storage::disk($disk)->put($path, $binary);
+
+        return $path;
+    }
+
+    private function storeVideo(string $dataUrl): ?string
+    {
+        if ($dataUrl === '') {
+            return null;
+        }
+
+        if (preg_match('/^data:video\/(webm|mp4)(?:;codecs=[^;]+)?;base64,([A-Za-z0-9+\/=\r\n]+)$/', $dataUrl, $matches) !== 1) {
+            return null;
+        }
+
+        $extension = $matches[1];
+        $binary = base64_decode($matches[2], true);
+        if ($binary === false || $binary === '') {
+            return null;
+        }
+
+        $maxBytes = max(1024, (int) config('qa-reporter.max_video_kb', 12288)) * 1024;
+        if (strlen($binary) > $maxBytes) {
+            return null;
+        }
+
         $disk = (string) config('qa-reporter.storage_disk', 'local');
+        $dir = trim((string) config('qa-reporter.video_directory', 'qa-reporter/videos'), '/');
+        $path = $dir.'/'.date('Y-m').'/'.Str::uuid().'.'.$extension;
 
         Storage::disk($disk)->put($path, $binary);
 

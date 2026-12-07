@@ -10,6 +10,9 @@ class QaListCommand extends Command
     protected $signature = 'qa:list
         {--status=open : Filter by status (open, in_progress, resolved, verified, wont_fix, all)}
         {--severity=all : Filter by severity (critical, high, medium, low, all)}
+        {--category=all : Filter by category}
+        {--component= : Filter by Inertia component}
+        {--sort=latest : Sort by latest, severity, or occurrences}
         {--search= : Search reference, title, URL, component, or reporter}
         {--limit=20 : Maximum number of issues to return}
         {--json : Output as JSON}';
@@ -22,6 +25,9 @@ class QaListCommand extends Command
         $paginator = $service->paginate([
             'status' => (string) $this->option('status'),
             'severity' => (string) $this->option('severity'),
+            'category' => (string) $this->option('category'),
+            'component' => (string) ($this->option('component') ?? ''),
+            'sort' => (string) $this->option('sort'),
             'search' => (string) ($this->option('search') ?? ''),
         ], $limit);
 
@@ -31,6 +37,7 @@ class QaListCommand extends Command
             'status' => $report->status,
             'severity' => $report->severity,
             'category' => $report->category,
+            'occurrences' => $report->occurrence_count ?? 1,
             'title' => $report->title,
             'page_url' => $report->page_url,
             'inertia_component' => $report->inertia_component,
@@ -39,7 +46,12 @@ class QaListCommand extends Command
         ])->all();
 
         if ($this->option('json')) {
-            $this->line((string) json_encode(['total' => $paginator->total(), 'items' => $items], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+            $stats = $service->stats();
+            $this->line((string) json_encode([
+                'total' => $paginator->total(),
+                'counts' => $stats['counts'],
+                'items' => $items,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 
             return self::SUCCESS;
         }
@@ -51,14 +63,15 @@ class QaListCommand extends Command
         }
 
         $this->table(
-            ['Ref', 'Status', 'Severity', 'Title', 'Component / Route', 'Reporter'],
+            ['Ref', 'Status', 'Severity', 'Hits', 'Title', 'Component / Route', 'Reporter'],
             array_map(static fn (array $row): array => [
                 $row['reference'],
                 $row['status'],
                 $row['severity'],
-                mb_strimwidth((string) $row['title'], 0, 48, '…'),
-                mb_strimwidth((string) ($row['inertia_component'] ?: $row['page_url']), 0, 36, '…'),
-                mb_strimwidth((string) $row['reporter'], 0, 28, '…'),
+                (string) $row['occurrences'],
+                mb_strimwidth((string) $row['title'], 0, 44, '…'),
+                mb_strimwidth((string) ($row['inertia_component'] ?: $row['page_url']), 0, 32, '…'),
+                mb_strimwidth((string) $row['reporter'], 0, 24, '…'),
             ], $items)
         );
 

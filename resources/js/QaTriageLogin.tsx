@@ -5,10 +5,11 @@ import { ArrowRight, Bug, Lock, ShieldCheck } from 'lucide-react';
 interface TriageLoginProps {
     hasPasscodeConfigured: boolean;
     prefix: string;
+    appName?: string;
     environment?: string;
 }
 
-export default function QaTriageLogin({ hasPasscodeConfigured, prefix, environment }: TriageLoginProps) {
+export default function QaTriageLogin({ hasPasscodeConfigured, prefix, appName, environment }: TriageLoginProps) {
     const { data, setData, post, processing, errors } = useForm({
         passcode: '',
     });
@@ -20,7 +21,7 @@ export default function QaTriageLogin({ hasPasscodeConfigured, prefix, environme
 
     return (
         <>
-            <Head title="Unlock QA Triage | SkillBloomer" />
+            <Head title={`Unlock QA Triage | ${appName || 'Application'}`} />
 
             <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4 text-slate-900 dark:bg-[#0c0f16] dark:text-slate-100">
                 <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-[#141926] sm:p-8">

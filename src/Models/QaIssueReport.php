@@ -39,6 +39,8 @@ class QaIssueReport extends Model
         'severity',
         'status',
         'category',
+        'fingerprint',
+        'occurrence_count',
         'environment',
         'page_url',
         'route_name',
@@ -59,6 +61,7 @@ class QaIssueReport extends Model
         'network_calls',
         'server_log_excerpt',
         'screenshot_path',
+        'video_path',
         'assigned_to',
         'resolved_by',
         'resolution_commit',
@@ -74,6 +77,7 @@ class QaIssueReport extends Model
         return [
             'reporter_user_id' => 'integer',
             'effective_owner_id' => 'integer',
+            'occurrence_count' => 'integer',
             'device_context' => 'array',
             'element_context' => 'array',
             'page_state' => 'array',
@@ -124,6 +128,35 @@ class QaIssueReport extends Model
         return '/'.$prefix.'/reports/'.$this->id.'/screenshot';
     }
 
+    public function videoUrl(): ?string
+    {
+        if (empty($this->video_path)) {
+            return null;
+        }
+
+        $prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');
+
+        return '/'.$prefix.'/reports/'.$this->id.'/video';
+    }
+
+    public static function ideLink(?string $relativeFile, ?int $line = null): ?string
+    {
+        if ($relativeFile === null || $relativeFile === '') {
+            return null;
+        }
+
+        $absPath = str_replace('\\', '/', base_path(ltrim($relativeFile, '/')));
+        $editor = strtolower((string) config('qa-reporter.editor', 'vscode'));
+        $lineSuffix = $line !== null && $line > 0 ? ':'.$line : '';
+
+        return match ($editor) {
+            'cursor' => "cursor://file/{$absPath}{$lineSuffix}",
+            'phpstorm' => "phpstorm://open?file={$absPath}".($line ? "&line={$line}" : ''),
+            'zed' => "zed://file/{$absPath}{$lineSuffix}",
+            default => "vscode://file/{$absPath}{$lineSuffix}",
+        };
+    }
+
     /**
      * Render a structured, self-contained Markdown packet optimized for direct
      * handoff to coding agents or developers.
@@ -166,6 +199,14 @@ class QaIssueReport extends Model
 
         if ($this->screenshot_path) {
             $lines[] = '- **Screenshot Stored:** `'.$this->screenshot_path.'`';
+        }
+
+        if ($this->video_path) {
+            $lines[] = '- **Screen Recording Stored:** `'.$this->video_path.'`';
+        }
+
+        if (($this->occurrence_count ?? 1) > 1) {
+            $lines[] = '- **Occurrences:** `'.$this->occurrence_count.'`';
         }
 
         if ($this->description) {
@@ -239,6 +280,28 @@ class QaIssueReport extends Model
             $lines[] = '## Laravel Log Excerpt';
             $lines[] = '```log';
             $lines[] = $this->server_log_excerpt;
+            $lines[] = '```';
+        }
+
+        $breadcrumbs = is_array($this->device_context) && is_array($this->device_context['breadcrumbs'] ?? null)
+            ? $this->device_context['breadcrumbs']
+            : [];
+        if ($breadcrumbs !== []) {
+            $lines[] = '';
+            $lines[] = '## User Action Breadcrumbs';
+            $lines[] = '```json';
+            $lines[] = (string) json_encode(array_slice($breadcrumbs, -20), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            $lines[] = '```';
+        }
+
+        $backendTrace = is_array($this->page_state) && is_array($this->page_state['backend_trace'] ?? null)
+            ? $this->page_state['backend_trace']
+            : [];
+        if ($backendTrace !== []) {
+            $lines[] = '';
+            $lines[] = '## Backend SQL & Exception Trace';
+            $lines[] = '```json';
+            $lines[] = (string) json_encode($backendTrace, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
             $lines[] = '```';
         }
 
