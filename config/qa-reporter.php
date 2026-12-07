@@ -33,6 +33,16 @@ return [
 
     'app_name' => env('QA_REPORTER_APP_NAME', env('APP_NAME', 'Application')),
 
+    /*
+    |--------------------------------------------------------------------------
+    | UI Driver ('auto', 'package', or 'inertia')
+    |--------------------------------------------------------------------------
+    | 'auto' uses prebuilt package assets automatically on any Laravel app
+    | (Blade, Livewire, Vue, or Inertia) and seamlessly delegates to host
+    | Inertia only if the host app registers 'qa-reporter/TriageConsole'.
+    */
+    'ui_driver' => env('QA_REPORTER_UI_DRIVER', 'auto'),
+
     'editor' => env('QA_REPORTER_EDITOR', 'vscode'),
 
     'log_excerpt_lines' => (int) env('QA_REPORTER_LOG_LINES', 60),
@@ -67,9 +77,17 @@ return [
 
     'api_token' => env('QA_REPORTER_API_TOKEN', ''),
 
-    'triage_guards' => ['admin'],
+    'triage_guards' => array_values(array_filter(array_map(
+        static fn (string $value): string => trim($value),
+        explode(',', (string) env('QA_REPORTER_TRIAGE_GUARDS', 'admin,web'))
+    ))),
 
-    'identity_guards' => ['admin', 'instructor', 'web'],
+    'identity_guards' => env('QA_REPORTER_IDENTITY_GUARDS') !== null
+        ? array_values(array_filter(array_map(
+            static fn (string $value): string => trim($value),
+            explode(',', (string) env('QA_REPORTER_IDENTITY_GUARDS', ''))
+        )))
+        : null,
 
     'triage_emails' => array_values(array_filter(array_map(
         static fn (string $value): string => strtolower(trim($value)),

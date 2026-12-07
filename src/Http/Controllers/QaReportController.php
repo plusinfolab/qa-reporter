@@ -171,6 +171,19 @@ class QaReportController extends Controller
         ]);
     }
 
+    public function destroy(int $reportId): JsonResponse
+    {
+        $report = QaIssueReport::query()->findOrFail($reportId);
+        $reference = $report->reference;
+        $this->service->deleteReport($report);
+
+        return response()->json([
+            'status' => 'deleted',
+            'reference' => $reference,
+            'counts' => $this->service->stats()['counts'],
+        ]);
+    }
+
     public function comment(Request $request, int $reportId): JsonResponse
     {
         $report = QaIssueReport::query()->findOrFail($reportId);

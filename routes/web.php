@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
+use SkillBloomer\QaReporter\Http\Controllers\QaAssetController;
 use SkillBloomer\QaReporter\Http\Controllers\QaAuthController;
 use SkillBloomer\QaReporter\Http\Controllers\QaReportController;
 use SkillBloomer\QaReporter\Http\Controllers\QaTriageController;
@@ -14,6 +15,9 @@ Route::middleware([EnsureQaEnabled::class, 'web'])
     ->prefix($prefix)
     ->as('qa-reporter.')
     ->group(function () use ($rateLimit): void {
+        Route::get('assets/{file}', [QaAssetController::class, 'asset'])
+            ->where('file', '[A-Za-z0-9_.\\-/]+')
+            ->name('assets');
         Route::get('csrf', fn () => response()->json(['csrf_token' => csrf_token()]))->name('csrf');
         Route::get('login', [QaAuthController::class, 'showLogin'])->name('login');
         Route::post('login', [QaAuthController::class, 'authenticate'])->middleware('throttle:10,1')->name('login.post');
@@ -35,6 +39,7 @@ Route::middleware([EnsureQaEnabled::class, 'web'])
             Route::get('api/reports', [QaReportController::class, 'index'])->name('api.reports.index');
             Route::get('api/reports/{reportId}', [QaReportController::class, 'show'])->whereNumber('reportId')->name('api.reports.show');
             Route::patch('api/reports/{reportId}', [QaReportController::class, 'update'])->whereNumber('reportId')->name('api.reports.update');
+            Route::delete('api/reports/{reportId}', [QaReportController::class, 'destroy'])->whereNumber('reportId')->name('api.reports.destroy');
             Route::post('api/reports/{reportId}/comment', [QaReportController::class, 'comment'])->whereNumber('reportId')->name('api.reports.comment');
             Route::get('reports/{reportId}/prompt', [QaReportController::class, 'prompt'])->whereNumber('reportId')->name('reports.prompt');
             Route::get('reports/{reportId}/screenshot', [QaReportController::class, 'screenshot'])->whereNumber('reportId')->name('reports.screenshot');

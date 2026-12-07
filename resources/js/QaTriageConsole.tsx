@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Head, router } from '@inertiajs/react';
 import axios from 'axios';
 import {
     Activity,
@@ -28,6 +27,7 @@ import {
     Shield,
     Sun,
     Terminal,
+    Trash2,
     User,
     X,
 } from 'lucide-react';
@@ -88,6 +88,11 @@ interface ElementContextRecord {
     react_components?: string[];
     debug_source?: { fileName?: string; lineNumber?: number; columnNumber?: number } | null;
     note?: string;
+    control_state?: {
+        disabled?: boolean;
+        validation_message?: string | null;
+        form_invalid_fields?: string[];
+    } | null;
     targets?: Array<ElementContextRecord & { note?: string }>;
     selected_errors?: string[];
 }
@@ -174,7 +179,6 @@ interface ConsoleProps {
     filters: {
         status: string;
         severity: string;
-        category?: string;
         search: string;
     };
     selected: SelectedBundle | null;
@@ -185,7 +189,7 @@ interface ConsoleProps {
     environment: string;
     statuses: string[];
     severities: string[];
-    categories: string[];
+    categories?: string[];
 }
 
 type InspectorTab = 'overview' | 'element' | 'network' | 'logs' | 'props';
@@ -252,11 +256,11 @@ export default function QaTriageConsole({
     environment,
     statuses,
     severities,
-    categories,
 }: ConsoleProps) {
     const [selectedBundle, setSelectedBundle] = useState<SelectedBundle | null>(initialSelected);
     const [counts, setCounts] = useState<CountsSummary>(initialCounts);
     const [reportList, setReportList] = useState<QaIssueRecord[]>(reports.data);
+    const [queueTotal, setQueueTotal] = useState<number>(reports.total);
     const [searchInput, setSearchInput] = useState(filters.search || '');
     const [activeTab, setActiveTab] = useState<InspectorTab>('overview');
     const [loadingIssue, setLoadingIssue] = useState(false);
@@ -267,6 +271,8 @@ export default function QaTriageConsole({
     const [resolutionCommit, setResolutionCommit] = useState(initialSelected?.report.resolution_commit || '');
     const [resolutionNotes, setResolutionNotes] = useState(initialSelected?.report.resolution_notes || '');
     const [savingUpdate, setSavingUpdate] = useState(false);
+    const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+    const [deletingReport, setDeletingReport] = useState(false);
     const [commentText, setCommentText] = useState('');
     const [savingComment, setSavingComment] = useState(false);
     const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -276,12 +282,17 @@ export default function QaTriageConsole({
     const [isDark, setIsDark] = useState<boolean>(false);
 
     useEffect(() => {
+        document.title = `QA Reporter Console | ${appName || 'Application'}`;
+    }, [appName]);
+
+    useEffect(() => {
         setIsDark(document.documentElement.classList.contains('dark'));
     }, []);
 
     // Keep client state synchronized whenever Inertia props reload or filters change.
     useEffect(() => {
         setReportList(reports.data);
+        setQueueTotal(reports.total);
     }, [reports]);
 
     useEffect(() => {
@@ -304,14 +315,41 @@ export default function QaTriageConsole({
         setSearchInput(filters.search || '');
     }, [filters.search]);
 
+    const refreshLiveQueue = async () => {
+        try {
+            const [statsRes, listRes] = await Promise.all([
+                axios.get<{ counts: CountsSummary }>(`${prefix}/api/stats`),
+                axios.get<PaginatedReports>(`${prefix}/api/reports`, {
+                    params: {
+                        status: filters.status,
+                        severity: filters.severity,
+                        search: searchInput,
+                        page: reports.current_page,
+                    },
+                }),
+            ]);
+            if (statsRes.data?.counts) {
+                setCounts(statsRes.data.counts);
+            }
+            if (Array.isArray(listRes.data?.data)) {
+                setReportList(listRes.data.data);
+                if (typeof listRes.data.total === 'number') {
+                    setQueueTotal(listRes.data.total);
+                }
+            }
+        } catch {
+            // Silently ignore background focus refresh errors.
+        }
+    };
+
     // Auto-refresh queue when developer switches back to the QA Board tab.
     useEffect(() => {
         const onFocus = () => {
-            router.reload({ only: ['reports', 'counts', 'selected'] });
+            void refreshLiveQueue();
         };
         window.addEventListener('focus', onFocus);
         return () => window.removeEventListener('focus', onFocus);
-    }, []);
+    }, [filters.status, filters.severity, searchInput, reports.current_page]);
 
     useEffect(() => {
         if (!lightboxOpen && !showMcpHelp) {
@@ -364,6 +402,7 @@ export default function QaTriageConsole({
         setAssignedTo(bundle.report.assigned_to || '');
         setResolutionCommit(bundle.report.resolution_commit || '');
         setResolutionNotes(bundle.report.resolution_notes || '');
+        setConfirmDeleteId(null);
         setLightboxOpen(false);
     };
 
@@ -371,14 +410,17 @@ export default function QaTriageConsole({
         const next = {
             status: filters.status,
             severity: filters.severity,
-            category: filters.category || 'all',
             search: searchInput,
             ...overrides,
             ...(page ? { page } : {}),
         };
-        router.get(prefix, next, {
-            preserveScroll: true,
+        const url = new URL(`${window.location.origin}${prefix}`);
+        Object.entries(next).forEach(([k, v]) => {
+            if (v !== undefined && v !== null && String(v) !== '') {
+                url.searchParams.set(k, String(v));
+            }
         });
+        window.location.assign(url.toString());
     };
 
     const handleSelectIssue = async (reportId: number) => {
@@ -396,6 +438,37 @@ export default function QaTriageConsole({
             flashToast('Could not load issue details.');
         } finally {
             setLoadingIssue(false);
+        }
+    };
+
+    const handleDeleteReport = async (reportId: number) => {
+        if (confirmDeleteId !== reportId) {
+            setConfirmDeleteId(reportId);
+            return;
+        }
+        setDeletingReport(true);
+        try {
+            const res = await axios.delete<{ status: string; reference: string; counts?: CountsSummary }>(
+                `${prefix}/api/reports/${reportId}`,
+                { headers: { 'X-CSRF-TOKEN': csrfToken() } },
+            );
+            const remaining = reportList.filter((item) => item.id !== reportId);
+            setReportList(remaining);
+            setQueueTotal((prev) => Math.max(0, prev - 1));
+            if (res.data?.counts) {
+                setCounts(res.data.counts);
+            }
+            setConfirmDeleteId(null);
+            flashToast(`Deleted ${res.data.reference || `#${reportId}`}.`);
+            if (remaining.length > 0) {
+                void handleSelectIssue(remaining[0].id);
+            } else {
+                setSelectedBundle(null);
+            }
+        } catch {
+            flashToast('Could not delete report.');
+        } finally {
+            setDeletingReport(false);
         }
     };
 
@@ -532,8 +605,6 @@ export default function QaTriageConsole({
 
     return (
         <>
-            <Head title={`QA Reporter Console | ${appName || 'Application'}`} />
-
             <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0c0f16] dark:text-slate-100">
                 {/* Toast Notification */}
                 {toastMessage && (
@@ -600,7 +671,11 @@ export default function QaTriageConsole({
                             </a>
                             <button
                                 type="button"
-                                onClick={() => router.post(`${prefix}/logout`)}
+                                onClick={() => {
+                                    void axios.post(`${prefix}/logout`, {}, { headers: { 'X-CSRF-TOKEN': csrfToken() } }).finally(() => {
+                                        window.location.assign(`${prefix}/login`);
+                                    });
+                                }}
                                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                             >
                                 <Lock className="h-3.5 w-3.5" />
@@ -736,18 +811,6 @@ export default function QaTriageConsole({
                                     </option>
                                 ))}
                             </select>
-                            <select
-                                value={filters.category || 'all'}
-                                onChange={(e) => applyFilterNavigation({ category: e.target.value })}
-                                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                            >
-                                <option value="all">All Categories</option>
-                                {categories.map((cat) => (
-                                    <option key={cat} value={cat}>
-                                        {cat.toUpperCase()}
-                                    </option>
-                                ))}
-                            </select>
                             <button
                                 type="submit"
                                 className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 dark:bg-blue-600 dark:text-white cursor-pointer"
@@ -757,7 +820,7 @@ export default function QaTriageConsole({
                             </button>
                             <button
                                 type="button"
-                                onClick={() => router.reload()}
+                                onClick={() => void refreshLiveQueue()}
                                 title="Reload queue"
                                 className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
                             >
@@ -772,7 +835,7 @@ export default function QaTriageConsole({
                         <div className="lg:col-span-4 flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden dark:border-slate-800 dark:bg-[#141926]">
                             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
                                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                    Issue Queue ({reports.total})
+                                    Issue Queue ({queueTotal})
                                 </span>
                                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
                                     Page {reports.current_page} / {Math.max(1, reports.last_page)}
@@ -898,9 +961,6 @@ export default function QaTriageConsole({
                                                     >
                                                         {formatStatusLabel(selectedReport.status)}
                                                     </span>
-                                                    <span className="rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                                        {selectedReport.category}
-                                                    </span>
                                                 </div>
                                                 <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
                                                     {selectedReport.title}
@@ -946,6 +1006,20 @@ export default function QaTriageConsole({
                                                     <FileText className="h-3.5 w-3.5" />
                                                     <span>Raw .md</span>
                                                 </a>
+                                                <button
+                                                    type="button"
+                                                    disabled={deletingReport}
+                                                    onClick={() => void handleDeleteReport(selectedReport.id)}
+                                                    onBlur={() => setConfirmDeleteId(null)}
+                                                    className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold cursor-pointer ${
+                                                        confirmDeleteId === selectedReport.id
+                                                            ? 'border-rose-500 bg-rose-600 text-white hover:bg-rose-500'
+                                                            : 'border-slate-200 bg-white text-rose-600 hover:bg-rose-50 dark:border-slate-700 dark:bg-slate-900 dark:text-rose-400 dark:hover:bg-rose-950/30'
+                                                    }`}
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                    <span>{confirmDeleteId === selectedReport.id ? 'Confirm Delete' : 'Delete'}</span>
+                                                </button>
                                             </div>
                                         </div>
 
@@ -1353,7 +1427,7 @@ export default function QaTriageConsole({
                                                         debug_source?: string | null;
                                                         matched_component?: MatchedComponentRecord | null;
                                                         matched_components?: MatchedComponentRecord[];
-                                                        candidate_components?: string[];
+                                                        related_components?: string[];
                                                         backend_controller?: { file: string; start_line: number; end_line: number; action: string } | null;
                                                         form_requests?: string[];
                                                     };
@@ -1407,13 +1481,13 @@ export default function QaTriageConsole({
                                                                 </pre>
                                                             </div>
                                                         ))}
-                                                        {srcCtx.candidate_components && srcCtx.candidate_components.length > 0 && (
+                                                        {srcCtx.related_components && srcCtx.related_components.length > 0 && (
                                                             <div>
                                                                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                                                    Imported Page Components
+                                                                    Selected &amp; Related Component Files
                                                                 </div>
                                                                 <div className="mt-2 flex flex-wrap gap-1.5">
-                                                                    {srcCtx.candidate_components.map((filePath) => (
+                                                                    {srcCtx.related_components.map((filePath) => (
                                                                         <button
                                                                             key={filePath}
                                                                             type="button"
@@ -1489,6 +1563,26 @@ export default function QaTriageConsole({
                                                                         {targetItem.note && (
                                                                             <div className="rounded-lg border border-blue-500/20 bg-blue-500/10 px-2.5 py-1.5 text-xs font-medium text-blue-800 dark:text-blue-200">
                                                                                 Note: {targetItem.note}
+                                                                            </div>
+                                                                        )}
+                                                                        {targetItem.control_state && (
+                                                                            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                                                                                {targetItem.control_state.disabled && (
+                                                                                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
+                                                                                        disabled
+                                                                                    </span>
+                                                                                )}
+                                                                                {targetItem.control_state.validation_message && (
+                                                                                    <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">
+                                                                                        validation: {targetItem.control_state.validation_message}
+                                                                                    </span>
+                                                                                )}
+                                                                                {targetItem.control_state.form_invalid_fields &&
+                                                                                    targetItem.control_state.form_invalid_fields.length > 0 && (
+                                                                                        <span className="rounded bg-rose-500/10 px-1.5 py-0.5 text-rose-600 dark:text-rose-400">
+                                                                                            invalid fields: {targetItem.control_state.form_invalid_fields.join(', ')}
+                                                                                        </span>
+                                                                                    )}
                                                                             </div>
                                                                         )}
                                                                         {targetItem.selector && (

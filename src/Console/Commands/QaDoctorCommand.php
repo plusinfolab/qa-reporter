@@ -39,8 +39,14 @@ class QaDoctorCommand extends Command
         }
 
         $manifestPath = public_path('build/manifest.json');
-        $hasStandaloneBundle = File::isFile($manifestPath)
+        $hasHostViteBundle = File::isFile($manifestPath)
             && str_contains(File::get($manifestPath), 'packages/qa-reporter/resources/js/standalone.tsx');
+        $hasPackageDistBundle = File::isFile(__DIR__.'/../../../dist/.vite/manifest.json');
+        $hasPublishedBundle = File::isFile(public_path('vendor/qa-reporter/.vite/manifest.json'));
+        $assetsReady = $hasPackageDistBundle || $hasPublishedBundle || $hasHostViteBundle;
+        $assetsDetail = $hasPackageDistBundle
+            ? 'Self-contained package dist/ ready'
+            : ($hasHostViteBundle ? 'Host Vite bundle built' : 'Missing dist bundle');
 
         $this->table(
             ['Check', 'Status', 'Details'],
@@ -51,7 +57,7 @@ class QaDoctorCommand extends Command
                 ['Storage Disk ('.$disk.')', $writable ? 'PASS' : 'FAIL', $writable ? 'Writable' : 'Not writable'],
                 ['Passcode Gate', (string) config('qa-reporter.triage_passcode', '') !== '' ? 'SET' : 'UNSET', 'Needed for staging /_qa/login'],
                 ['Bearer MCP Token', (string) config('qa-reporter.api_token', '') !== '' ? 'SET' : 'UNSET', 'Needed for remote HTTP MCP'],
-                ['Standalone Vite Entry', $hasStandaloneBundle ? 'BUILT' : 'MISSING', $hasStandaloneBundle ? 'All URLs & 404 HTML supported' : 'Run npm run build'],
+                ['Standalone Package UI', $assetsReady ? 'BUILT' : 'MISSING', $assetsDetail],
             ]
         );
 

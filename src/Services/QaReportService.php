@@ -268,6 +268,20 @@ class QaReportService
         ];
     }
 
+    public function deleteReport(QaIssueReport $report): void
+    {
+        $disk = (string) config('qa-reporter.storage_disk', 'local');
+        if (! empty($report->screenshot_path) && Storage::disk($disk)->exists($report->screenshot_path)) {
+            Storage::disk($disk)->delete($report->screenshot_path);
+        }
+        if (! empty($report->video_path) && Storage::disk($disk)->exists($report->video_path)) {
+            Storage::disk($disk)->delete($report->video_path);
+        }
+
+        $report->events()->delete();
+        $report->delete();
+    }
+
     /**
      * @param  array<string, mixed>  $updates
      */

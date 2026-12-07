@@ -7,6 +7,7 @@ use Illuminate\Foundation\Vite;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use SkillBloomer\QaReporter\Http\Controllers\QaAssetController;
 use SkillBloomer\QaReporter\Services\LaravelRequestProfiler;
 use SkillBloomer\QaReporter\Services\QaAccessGate;
 use Symfony\Component\HttpFoundation\Response;
@@ -110,15 +111,18 @@ class AttachQaRequestContext
 
     private function renderStandaloneViteTags(): string
     {
-        $entry = 'packages/qa-reporter/resources/js/standalone.tsx';
-        if (! app()->bound(Vite::class)) {
-            return '';
+        $driver = (string) config('qa-reporter.ui_driver', 'auto');
+        if ($driver !== 'package' && app()->bound(Vite::class)) {
+            try {
+                $html = app(Vite::class)(['packages/qa-reporter/resources/js/standalone.tsx'])->toHtml();
+                if ($html !== '') {
+                    return $html;
+                }
+            } catch (\Throwable) {
+                // Fall back to self-contained prebuilt package assets on external apps (e.g. Sanchara).
+            }
         }
 
-        try {
-            return app(Vite::class)([$entry])->toHtml();
-        } catch (\Throwable) {
-            return '';
-        }
+        return QaAssetController::renderEntryTags('resources/js/standalone.tsx');
     }
 }

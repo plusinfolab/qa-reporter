@@ -237,6 +237,9 @@ class QaIssueReport extends Model
             if (! empty($sourceContext['frontend_page'])) {
                 $lines[] = '- **Frontend Page Entry:** `'.$sourceContext['frontend_page'].'`';
             }
+            if (! empty($sourceContext['related_components']) && is_array($sourceContext['related_components'])) {
+                $lines[] = '- **Related Target Components:** `'.implode('`, `', array_slice($sourceContext['related_components'], 0, 5)).'`';
+            }
             if (! empty($sourceContext['frontend_layout'])) {
                 $lines[] = '- **Layout:** `'.$sourceContext['frontend_layout'].'`';
             }
@@ -268,6 +271,17 @@ class QaIssueReport extends Model
                 $line = '#'.($idx + 1).' `<'.($t['tag'] ?? 'el').'>` (`'.$compChain.'`) · selector: `'.$t['selector'].'`';
                 if (! empty($t['text'])) {
                     $line .= ' · text: "'.$t['text'].'"';
+                }
+                if (! empty($t['control_state']) && is_array($t['control_state'])) {
+                    $cs = $t['control_state'];
+                    $parts = array_filter([
+                        ! empty($cs['disabled']) ? 'disabled' : null,
+                        ! empty($cs['validation_message']) ? 'validation="'.$cs['validation_message'].'"' : null,
+                        ! empty($cs['form_invalid_fields']) && is_array($cs['form_invalid_fields']) ? 'invalid=['.implode(',', $cs['form_invalid_fields']).']' : null,
+                    ]);
+                    if ($parts !== []) {
+                        $line .= ' · state: `'.implode(' ', $parts).'`';
+                    }
                 }
                 if (! empty($t['note'])) {
                     $line .= ' · note: _'.$t['note'].'_';

@@ -2,8 +2,10 @@
 
 namespace SkillBloomer\QaReporter\Http\Controllers;
 
+use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\File;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
 use SkillBloomer\QaReporter\Models\QaIssueReport;
@@ -17,7 +19,7 @@ class QaTriageController extends Controller
         private readonly QaAccessGate $gate,
     ) {}
 
-    public function index(Request $request): InertiaResponse
+    public function index(Request $request): InertiaResponse|View
     {
         $counts = [
             'all' => QaIssueReport::query()->count(),
@@ -37,7 +39,6 @@ class QaTriageController extends Controller
         $filters = [
             'status' => (string) $request->query('status', $defaultStatus),
             'severity' => (string) $request->query('severity', 'all'),
-            'category' => (string) $request->query('category', 'all'),
             'search' => (string) $request->query('search', ''),
         ];
 
@@ -53,7 +54,8 @@ class QaTriageController extends Controller
             $selected = $first instanceof QaIssueReport ? $first->load('events') : null;
         }
 
-        return Inertia::render('qa-reporter/TriageConsole', [
+        $appName = (string) config('qa-reporter.app_name', config('app.name', 'Application'));
+        $props = [
             'reports' => $reports,
             'counts' => $counts,
             'filters' => $filters,
@@ -64,13 +66,45 @@ class QaTriageController extends Controller
                 'agent_markdown' => $selected->toAgentMarkdown(),
             ] : null,
             'prefix' => '/'.trim((string) config('qa-reporter.route_prefix', '_qa'), '/'),
-            'appName' => (string) config('qa-reporter.app_name', config('app.name', 'Application')),
+            'appName' => $appName,
             'editor' => (string) config('qa-reporter.editor', 'vscode'),
             'actor' => $this->gate->resolveReporter($request),
             'environment' => app()->environment(),
             'statuses' => QaIssueReport::STATUSES,
             'severities' => QaIssueReport::SEVERITIES,
-            'categories' => QaIssueReport::CATEGORIES,
+        ];
+
+        if ($this->shouldUseHostInertia()) {
+            return Inertia::render('qa-reporter/TriageConsole', $props);
+        }
+
+        return view('qa-reporter::triage', [
+            'appName' => $appName,
+            'props' => $props,
+            'assetTags' => QaAssetController::renderEntryTags('resources/js/console-standalone.tsx'),
         ]);
+    }
+
+    public static function shouldUseHostInertia(): bool
+    {
+        $driver = (string) config('qa-reporter.ui_driver', 'auto');
+        if ($driver === 'package') {
+            return false;
+        }
+        if (! class_exists(Inertia::class)) {
+            return false;
+        }
+        if ($driver === 'inertia') {
+            return true;
+        }
+
+        foreach (['resources/js/inertia.tsx', 'resources/js/app.tsx'] as $entryFile) {
+            $path = base_path($entryFile);
+            if (File::isFile($path) && str_contains(File::get($path), 'qa-reporter/TriageConsole')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

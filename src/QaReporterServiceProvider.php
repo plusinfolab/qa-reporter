@@ -45,11 +45,16 @@ class QaReporterServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        $this->loadViewsFrom(__DIR__.'/../resources/views', 'qa-reporter');
 
         if ($this->app->runningInConsole()) {
             $this->publishes([
                 __DIR__.'/../config/qa-reporter.php' => config_path('qa-reporter.php'),
             ], 'qa-reporter-config');
+
+            $this->publishes([
+                __DIR__.'/../dist' => public_path('vendor/qa-reporter'),
+            ], 'qa-reporter-assets');
 
             $this->commands([
                 QaInstallCommand::class,

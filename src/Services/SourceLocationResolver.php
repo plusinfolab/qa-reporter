@@ -32,7 +32,7 @@ class SourceLocationResolver
             'frontend_layout' => null,
             'matched_component' => null,
             'matched_components' => [],
-            'candidate_components' => [],
+            'related_components' => [],
             'backend_controller' => null,
             'form_requests' => [],
             'debug_source' => null,
@@ -46,7 +46,12 @@ class SourceLocationResolver
         if (is_array($debugSource) && ! empty($debugSource['fileName'])) {
             $result['debug_source'] = $this->normalizeEditorPath((string) $debugSource['fileName'])
                 .(isset($debugSource['lineNumber']) ? ':'.$debugSource['lineNumber'] : '');
+        } elseif (! empty($elementContext['qa_file']) || ! empty($rawTargets[0]['qa_file'])) {
+            $result['debug_source'] = (string) ($elementContext['qa_file'] ?? $rawTargets[0]['qa_file']);
         }
+
+        $imports = [];
+        $allFiles = [];
 
         if ($inertiaComponent !== null && $inertiaComponent !== '') {
             $pageFile = $this->findInertiaPageFile($inertiaComponent);
@@ -56,27 +61,29 @@ class SourceLocationResolver
 
             if ($pageFile !== null) {
                 $imports = $this->extractFrontendImports($pageFile);
-                $result['candidate_components'] = array_slice($imports, 0, 12);
                 $allFiles = array_merge([$pageFile], $imports);
-
-                $matchedList = [];
-                foreach ($rawTargets as $idx => $targetItem) {
-                    if (! is_array($targetItem)) {
-                        continue;
-                    }
-                    $matched = $this->pinpointComponentMatch($allFiles, $targetItem);
-                    if ($matched !== null) {
-                        $matched['ide_url'] = QaIssueReport::ideLink($matched['file'], $matched['line']);
-                        $matched['target_index'] = $idx + 1;
-                        $matched['note'] = $targetItem['note'] ?? null;
-                        $matched['selector'] = $targetItem['selector'] ?? null;
-                        $matchedList[] = $matched;
-                    }
-                }
-
-                $result['matched_components'] = $matchedList;
-                $result['matched_component'] = $matchedList[0] ?? null;
             }
+        }
+
+        if ($rawTargets !== []) {
+            $matchedList = [];
+            foreach ($rawTargets as $idx => $targetItem) {
+                if (! is_array($targetItem)) {
+                    continue;
+                }
+                $matched = $this->pinpointComponentMatch($allFiles, $targetItem);
+                if ($matched !== null) {
+                    $matched['ide_url'] = QaIssueReport::ideLink($matched['file'], $matched['line']);
+                    $matched['target_index'] = $idx + 1;
+                    $matched['note'] = $targetItem['note'] ?? null;
+                    $matched['selector'] = $targetItem['selector'] ?? null;
+                    $matchedList[] = $matched;
+                }
+            }
+
+            $result['matched_components'] = $matchedList;
+            $result['matched_component'] = $matchedList[0] ?? null;
+            $result['related_components'] = $this->resolveRelatedTargetComponents($imports, $rawTargets, $matchedList);
         }
 
         $routeMatch = $this->resolveBackendRoute($pageUrl, $routeName);
@@ -179,7 +186,53 @@ class SourceLocationResolver
     }
 
     /**
-     * Searches imported TSX/TS files for picked element clues (text, id, data-testid, or specific class pairs)
+     * Resolves ONLY component files directly related to the picked target(s)'
+     * React component hierarchy or JSX source tags (instead of dumping all page imports).
+     *
+     * @param  list<string>  $imports
+     * @param  list<mixed>  $rawTargets
+     * @param  list<array<string, mixed>>  $matchedList
+     * @return list<string>
+     */
+    private function resolveRelatedTargetComponents(array $imports, array $rawTargets, array $matchedList): array
+    {
+        $matchedFiles = array_values(array_filter(array_column($matchedList, 'file')));
+        $targetComponentNames = [];
+
+        foreach ($rawTargets as $targetItem) {
+            if (! is_array($targetItem)) {
+                continue;
+            }
+            foreach ((array) ($targetItem['react_components'] ?? []) as $compName) {
+                if (is_string($compName) && $compName !== '') {
+                    $targetComponentNames[strtolower($compName)] = true;
+                }
+            }
+        }
+
+        if ($targetComponentNames === [] || $imports === []) {
+            return [];
+        }
+
+        $related = [];
+        foreach ($imports as $importPath) {
+            if (in_array($importPath, $matchedFiles, true)) {
+                continue;
+            }
+            $base = strtolower(pathinfo($importPath, PATHINFO_FILENAME));
+            if ($base === 'index') {
+                $base = strtolower(basename(dirname($importPath)));
+            }
+            if (isset($targetComponentNames[$base])) {
+                $related[] = $importPath;
+            }
+        }
+
+        return array_values(array_unique(array_slice($related, 0, 8)));
+    }
+
+    /**
+     * Searches imported TSX/TS files for picked element clues (qa_file, debug_source, text, id, aria-label)
      * so minified staging builds still report real editor files & line numbers.
      *
      * @param  list<string>  $candidateFiles
@@ -188,6 +241,43 @@ class SourceLocationResolver
      */
     private function pinpointComponentMatch(array $candidateFiles, array $elementContext): ?array
     {
+        $directSource = $elementContext['qa_file'] ?? null;
+        if (! is_string($directSource) && is_array($elementContext['debug_source'] ?? null) && ! empty($elementContext['debug_source']['fileName'])) {
+            $directSource = $this->normalizeEditorPath((string) $elementContext['debug_source']['fileName'])
+                .(isset($elementContext['debug_source']['lineNumber']) ? ':'.$elementContext['debug_source']['lineNumber'] : '');
+        }
+
+        if (is_string($directSource) && $directSource !== '') {
+            if (preg_match('/^(.+):(\d+)$/', $directSource, $m) === 1) {
+                $relPath = ltrim($m[1], '/');
+                $lineNum = max(1, (int) $m[2]);
+            } else {
+                $relPath = ltrim($directSource, '/');
+                $lineNum = 1;
+            }
+
+            $full = base_path($relPath);
+            if (File::isFile($full) && File::size($full) <= 400000) {
+                $lines = @file($full, FILE_IGNORE_NEW_LINES);
+                if (is_array($lines) && $lines !== []) {
+                    $idx = min(count($lines) - 1, $lineNum - 1);
+                    $start = max(0, $idx - 1);
+                    $end = min(count($lines) - 1, $idx + 2);
+                    $excerptLines = [];
+                    for ($i = $start; $i <= $end; $i++) {
+                        $excerptLines[] = ($i + 1).': '.$lines[$i];
+                    }
+
+                    return [
+                        'file' => $relPath,
+                        'line' => $idx + 1,
+                        'matched_by' => 'exact JSX source',
+                        'snippet' => implode("\n", $excerptLines),
+                    ];
+                }
+            }
+        }
+
         $clues = [];
 
         $text = trim((string) ($elementContext['text'] ?? ''));

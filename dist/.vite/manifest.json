@@ -1,0 +1,64 @@
+{
+  "../../node_modules/modern-screenshot/dist/index.mjs": {
+    "file": "assets/dist-B5yJ99C1.js",
+    "name": "dist",
+    "src": "../../node_modules/modern-screenshot/dist/index.mjs",
+    "isDynamicEntry": true
+  },
+  "_console-standalone-B723mRjW.css": {
+    "file": "assets/console-standalone-B723mRjW.css",
+    "src": "_console-standalone-B723mRjW.css"
+  },
+  "_jsx-runtime-BT7-KQKH.js": {
+    "file": "assets/jsx-runtime-BT7-KQKH.js",
+    "name": "jsx-runtime"
+  },
+  "_x-CZcAlMt3.js": {
+    "file": "assets/x-CZcAlMt3.js",
+    "name": "x",
+    "imports": [
+      "_jsx-runtime-BT7-KQKH.js"
+    ]
+  },
+  "resources/js/console-standalone.tsx": {
+    "file": "assets/console-D9zV4MeQ.js",
+    "name": "console",
+    "src": "resources/js/console-standalone.tsx",
+    "isEntry": true,
+    "imports": [
+      "_jsx-runtime-BT7-KQKH.js",
+      "_x-CZcAlMt3.js"
+    ],
+    "css": [
+      "assets/console-standalone-B723mRjW.css"
+    ]
+  },
+  "resources/js/login-standalone.tsx": {
+    "file": "assets/login-BK0YjPk0.js",
+    "name": "login",
+    "src": "resources/js/login-standalone.tsx",
+    "isEntry": true,
+    "imports": [
+      "_jsx-runtime-BT7-KQKH.js"
+    ],
+    "css": [
+      "assets/console-standalone-B723mRjW.css"
+    ]
+  },
+  "resources/js/standalone.tsx": {
+    "file": "assets/widget-D5AxS9nt.js",
+    "name": "widget",
+    "src": "resources/js/standalone.tsx",
+    "isEntry": true,
+    "imports": [
+      "_jsx-runtime-BT7-KQKH.js",
+      "_x-CZcAlMt3.js"
+    ],
+    "dynamicImports": [
+      "../../node_modules/modern-screenshot/dist/index.mjs"
+    ],
+    "css": [
+      "assets/widget-BrVXiuC7.css"
+    ]
+  }
+}

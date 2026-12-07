@@ -1,5 +1,5 @@
-import React from 'react';
-import { Head, useForm } from '@inertiajs/react';
+import React, { useEffect, useState } from 'react';
+import axios from 'axios';
 import { ArrowRight, Bug, Lock, ShieldCheck } from 'lucide-react';
 
 interface TriageLoginProps {
@@ -9,20 +9,45 @@ interface TriageLoginProps {
     environment?: string;
 }
 
-export default function QaTriageLogin({ hasPasscodeConfigured, prefix, appName, environment }: TriageLoginProps) {
-    const { data, setData, post, processing, errors } = useForm({
-        passcode: '',
-    });
+function csrfToken(): string {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+}
 
-    const handleSubmit = (event: React.FormEvent) => {
+export default function QaTriageLogin({ hasPasscodeConfigured, prefix, appName, environment }: TriageLoginProps) {
+    const [passcode, setPasscode] = useState('');
+    const [processing, setProcessing] = useState(false);
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+    useEffect(() => {
+        document.title = `Unlock QA Triage | ${appName || 'Application'}`;
+    }, [appName]);
+
+    const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
-        post(`${prefix}/login`);
+        setProcessing(true);
+        setErrorMsg(null);
+        try {
+            const res = await axios.post<{ status?: string; redirect?: string }>(
+                `${prefix}/login`,
+                { passcode },
+                { headers: { 'X-CSRF-TOKEN': csrfToken(), Accept: 'application/json' } },
+            );
+            window.location.assign(res.data?.redirect || prefix);
+        } catch (err: unknown) {
+            const axiosErr = axios.isAxiosError(err) ? err : null;
+            const msg =
+                (axiosErr?.response?.data as { errors?: { passcode?: string[] | string }; message?: string } | undefined)
+                    ?.errors?.passcode ||
+                (axiosErr?.response?.data as { message?: string } | undefined)?.message ||
+                'Invalid QA triage passcode.';
+            setErrorMsg(Array.isArray(msg) ? msg[0] : msg);
+        } finally {
+            setProcessing(false);
+        }
     };
 
     return (
         <>
-            <Head title={`Unlock QA Triage | ${appName || 'Application'}`} />
-
             <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4 text-slate-900 dark:bg-[#0c0f16] dark:text-slate-100">
                 <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-[#141926] sm:p-8">
                     <div className="flex items-center gap-3">
@@ -53,13 +78,13 @@ export default function QaTriageLogin({ hasPasscodeConfigured, prefix, appName, 
                         </div>
                     </div>
 
-                    {errors.passcode && (
+                    {errorMsg && (
                         <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs font-medium text-rose-600 dark:text-rose-400">
-                            {errors.passcode}
+                            {errorMsg}
                         </div>
                     )}
 
-                    <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+                    <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
                         <div className="space-y-1.5">
                             <label htmlFor="passcode" className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                                 Triage Passcode
@@ -71,8 +96,8 @@ export default function QaTriageLogin({ hasPasscodeConfigured, prefix, appName, 
                                     type="password"
                                     required
                                     autoFocus
-                                    value={data.passcode}
-                                    onChange={(e) => setData('passcode', e.target.value)}
+                                    value={passcode}
+                                    onChange={(e) => setPasscode(e.target.value)}
                                     placeholder={
                                         hasPasscodeConfigured
                                             ? 'Enter QA_REPORTER_TRIAGE_PASSCODE'

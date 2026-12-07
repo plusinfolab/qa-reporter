@@ -11,10 +11,12 @@ class QaInstallCommand extends Command
 {
     protected $signature = 'qa:install
         {--publish : Publish config/qa-reporter.php to application config/}
+        {--assets : Publish prebuilt QA console/widget assets to public/vendor/qa-reporter}
         {--migrate : Run pending package migrations}
+        {--mcp : Register qa-reporter inside .mcp.json}
         {--write-env : Append generated QA_REPORTER_TRIAGE_PASSCODE and QA_REPORTER_API_TOKEN to .env if missing}';
 
-    protected $description = 'Configure QA Reporter migrations, secure tokens, and display AI MCP setup snippets.';
+    protected $description = 'Configure QA Reporter migrations, prebuilt assets, secure tokens, and MCP agent setup.';
 
     public function handle(): int
     {
@@ -22,6 +24,13 @@ class QaInstallCommand extends Command
             $this->call('vendor:publish', [
                 '--tag' => 'qa-reporter-config',
                 '--force' => false,
+            ]);
+        }
+
+        if ($this->option('assets')) {
+            $this->call('vendor:publish', [
+                '--tag' => 'qa-reporter-assets',
+                '--force' => true,
             ]);
         }
 
@@ -49,6 +58,26 @@ class QaInstallCommand extends Command
             } else {
                 $this->line('.env already defines QA_REPORTER credentials.');
             }
+        }
+
+        if ($this->option('mcp')) {
+            $mcpPath = base_path('.mcp.json');
+            $mcpData = ['mcpServers' => []];
+            if (File::isFile($mcpPath)) {
+                $decoded = json_decode((string) File::get($mcpPath), true);
+                if (is_array($decoded)) {
+                    $mcpData = $decoded;
+                }
+            }
+            if (! is_array($mcpData['mcpServers'] ?? null)) {
+                $mcpData['mcpServers'] = [];
+            }
+            $mcpData['mcpServers']['qa-reporter'] = [
+                'command' => 'php',
+                'args' => ['artisan', 'mcp:start', 'qa-reporter'],
+            ];
+            File::put($mcpPath, json_encode($mcpData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
+            $this->info('Registered qa-reporter in .mcp.json');
         }
 
         $prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');

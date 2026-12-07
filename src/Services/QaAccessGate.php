@@ -75,9 +75,16 @@ class QaAccessGate
             return true;
         }
 
-        foreach ((array) config('qa-reporter.triage_guards', ['admin']) as $guard) {
-            if (is_string($guard) && Auth::guard($guard)->check()) {
-                return true;
+        foreach ((array) config('qa-reporter.triage_guards', ['admin', 'web']) as $guard) {
+            if (! is_string($guard) || ! config("auth.guards.{$guard}")) {
+                continue;
+            }
+            try {
+                if (Auth::guard($guard)->check()) {
+                    return true;
+                }
+            } catch (\Throwable) {
+                continue;
             }
         }
 
@@ -139,13 +146,30 @@ class QaAccessGate
     }
 
     /**
-     * Resolve the active authenticated user across all configured Laravel guards.
+     * Resolve the active authenticated user across configured or session-backed Laravel guards.
      *
      * @return array{guard: string, id: int|null, name: string|null, email: string|null, role: string|null, effective_owner_id: int|null}|null
      */
     public function resolveReporter(?Request $request = null): ?array
     {
-        foreach ((array) config('qa-reporter.identity_guards', ['admin', 'instructor', 'web']) as $guardName) {
+        $configuredGuards = config('qa-reporter.identity_guards');
+        if (is_array($configuredGuards) && $configuredGuards !== []) {
+            $guards = $configuredGuards;
+        } else {
+            // Dynamically discover session guards in any Laravel app, checking custom guards (admin/instructor) before 'web'.
+            $sessionGuards = [];
+            foreach ((array) config('auth.guards', []) as $name => $def) {
+                if (is_array($def) && ($def['driver'] ?? null) === 'session' && $name !== 'web') {
+                    $sessionGuards[] = (string) $name;
+                }
+            }
+            if (config('auth.guards.web')) {
+                $sessionGuards[] = 'web';
+            }
+            $guards = $sessionGuards;
+        }
+
+        foreach ($guards as $guardName) {
             if (! is_string($guardName) || ! config("auth.guards.{$guardName}")) {
                 continue;
             }

@@ -14,6 +14,12 @@ export interface PickedElementContext {
         lineNumber?: number;
         columnNumber?: number;
     } | null;
+    qa_file?: string | null;
+    control_state?: {
+        disabled?: boolean;
+        validation_message?: string | null;
+        form_invalid_fields?: string[];
+    } | null;
 }
 
 export interface HoverPeekInfo {
@@ -271,6 +277,33 @@ export function inspectDomElement(element: Element): PickedElementContext {
     const { components, debugSource } = extractReactMetadata(element, 6, 40);
     const isSmallNode = element.childElementCount <= 8;
     const rawText = isSmallNode ? (element.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const qaFileAttr = element.closest('[data-qa-file]')?.getAttribute('data-qa-file') || null;
+
+    let controlState: PickedElementContext['control_state'] = null;
+    const isControl =
+        element instanceof HTMLButtonElement ||
+        element instanceof HTMLInputElement ||
+        element instanceof HTMLSelectElement ||
+        element instanceof HTMLTextAreaElement;
+    const nearestForm = element.closest('form');
+    const invalidFields = nearestForm
+        ? Array.from(nearestForm.querySelectorAll(':invalid'))
+              .slice(0, 5)
+              .map((el) => el.getAttribute('name') || el.id || el.tagName.toLowerCase())
+        : [];
+    const isDisabled = (element as HTMLButtonElement).disabled === true || element.getAttribute('aria-disabled') === 'true';
+    const validationMsg =
+        element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement
+            ? element.validationMessage || null
+            : null;
+
+    if ((isControl && (isDisabled || validationMsg)) || invalidFields.length > 0) {
+        controlState = {
+            ...(isDisabled ? { disabled: true } : {}),
+            ...(validationMsg ? { validation_message: validationMsg.slice(0, 140) } : {}),
+            ...(invalidFields.length > 0 ? { form_invalid_fields: invalidFields } : {}),
+        };
+    }
 
     return {
         selector: buildCssSelector(element),
@@ -289,6 +322,8 @@ export function inspectDomElement(element: Element): PickedElementContext {
         },
         react_components: components,
         debug_source: debugSource,
+        qa_file: qaFileAttr,
+        ...(controlState ? { control_state: controlState } : {}),
     };
 }
 
