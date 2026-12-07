@@ -79,7 +79,7 @@ return [
 
     'triage_guards' => array_values(array_filter(array_map(
         static fn (string $value): string => trim($value),
-        explode(',', (string) env('QA_REPORTER_TRIAGE_GUARDS', 'admin,web'))
+        explode(',', (string) env('QA_REPORTER_TRIAGE_GUARDS', 'admin'))
     ))),
 
     'identity_guards' => env('QA_REPORTER_IDENTITY_GUARDS') !== null

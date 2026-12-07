@@ -75,7 +75,7 @@ class QaAccessGate
             return true;
         }
 
-        foreach ((array) config('qa-reporter.triage_guards', ['admin', 'web']) as $guard) {
+        foreach ((array) config('qa-reporter.triage_guards', ['admin']) as $guard) {
             if (! is_string($guard) || ! config("auth.guards.{$guard}")) {
                 continue;
             }
