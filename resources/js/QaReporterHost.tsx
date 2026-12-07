@@ -18,7 +18,6 @@ import {
     Loader2,
     Lock,
     MessageSquare,
-    MonitorPlay,
     Pencil,
     RotateCcw,
     Send,
@@ -29,7 +28,6 @@ import {
     Undo2,
     Unlock,
     Upload,
-    Video,
     X,
 } from 'lucide-react';
 import {
@@ -52,12 +50,9 @@ import {
     type PickedElementContext,
 } from './element-inspector';
 import {
-    captureBrowserTabFrame,
     captureElementScreenshot,
     captureViewportPng,
     readImageFileAsDataUrl,
-    startTabVideoRecording,
-    type TabRecorderHandle,
 } from './screenshot';
 
 interface HostProps {
@@ -140,6 +135,8 @@ type PickedTargetItem = PickedElementContext & {
     uid?: string;
     note?: string;
     screenshot_data_url?: string | null;
+    is_draft?: boolean;
+    page_path?: string;
 };
 
 function buildQuickAgentPrompt(params: {
@@ -298,9 +295,6 @@ export default function QaReporterHost({
     const [submitting, setSubmitting] = useState(false);
     const [capturingShot, setCapturingShot] = useState(false);
     const [shotTimeoutNote, setShotTimeoutNote] = useState<string | null>(null);
-    const [videoDataUrl, setVideoDataUrl] = useState<string | null>(null);
-    const [isRecordingClip, setIsRecordingClip] = useState(false);
-    const [recordSeconds, setRecordSeconds] = useState(0);
     const [crashBanner, setCrashBanner] = useState<CrashSignal | null>(null);
     const [myReportsOpen, setMyReportsOpen] = useState(false);
     const [loadingMyReports, setLoadingMyReports] = useState(false);
@@ -342,8 +336,6 @@ export default function QaReporterHost({
     const scrollSyncRafRef = useRef<number | null>(null);
     const draftHydratedRef = useRef(false);
     const captureGenRef = useRef(0);
-    const recorderRef = useRef<TabRecorderHandle | null>(null);
-    const recordTimerRef = useRef<number | null>(null);
 
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const isDrawingRef = useRef(false);
@@ -584,7 +576,7 @@ export default function QaReporterHost({
                     setRawScreenshotUrl(shot);
                     setStudioDraftUrl(shot);
                 } else {
-                    setShotTimeoutNote('Auto-capture skipped or timed out — paste (Ctrl+V), upload, or use Capture Tab.');
+                    setShotTimeoutNote('Preview skipped or timed out — paste (Ctrl+V) or Upload.');
                 }
             });
         });
@@ -631,45 +623,29 @@ export default function QaReporterHost({
         [hidePickerOverlay, pickedTargets, screenshotUrl, title, triggerBackgroundScreenshot],
     );
 
-    const stopVideoClip = useCallback(async () => {
-        if (recordTimerRef.current !== null) {
-            window.clearInterval(recordTimerRef.current);
-            recordTimerRef.current = null;
+    const clearAllDraftData = useCallback(() => {
+        setTitle('');
+        setDescription('');
+        setSeverity('medium');
+        setPickedTargets([]);
+        pickedDomElementsRef.current.clear();
+        pinnedBoxDomRefs.current.clear();
+        pinnedChildHistoryRef.current.clear();
+        setSelectedErrorItems([]);
+        setScreenshotUrl(null);
+        setStudioDraftUrl(null);
+        setStudioOpen(false);
+        setAnnotationHistory([]);
+        setEditingTargetIdx(null);
+        setShowTargetsDrawer(false);
+        setHasSavedDraft(false);
+        setErrorMsg(null);
+        try {
+            window.localStorage.removeItem(QA_DRAFT_STORAGE_KEY);
+        } catch {
+            // Ignore storage failure.
         }
-        const handle = recorderRef.current;
-        recorderRef.current = null;
-        setIsRecordingClip(false);
-        if (!handle) {
-            return;
-        }
-        const dataUrl = await handle.stop();
-        if (dataUrl) {
-            setVideoDataUrl(dataUrl);
-            showNotice('Recorded screen clip attached.');
-        }
-        openReportModal();
-    }, [openReportModal, showNotice]);
-
-    const startVideoClip = async () => {
-        setMenuOpen(false);
-        const handle = await startTabVideoRecording();
-        if (!handle) {
-            showNotice('Screen recording cancelled or unsupported in this browser.');
-            return;
-        }
-        recorderRef.current = handle;
-        setIsRecordingClip(true);
-        setRecordSeconds(0);
-        recordTimerRef.current = window.setInterval(() => {
-            setRecordSeconds((prev) => {
-                if (prev >= 44) {
-                    void stopVideoClip();
-                    return 45;
-                }
-                return prev + 1;
-            });
-        }, 1000);
-    };
+    }, []);
 
     const handleSelectHoveredTarget = useCallback(
         (target: Element, copyOnly: boolean) => {
@@ -692,6 +668,7 @@ export default function QaReporterHost({
                 ...info,
                 uid,
                 screenshot_data_url: null,
+                page_path: typeof window !== 'undefined' ? window.location.pathname : undefined,
             };
 
             setPickedTargets((prev) => {
@@ -1132,22 +1109,6 @@ export default function QaReporterHost({
         event.target.value = '';
     };
 
-    const handleCaptureTabScreen = async () => {
-        setIsOpen(false);
-        const frame = await captureBrowserTabFrame();
-        setIsOpen(true);
-        if (frame) {
-            captureGenRef.current++;
-            setCapturingShot(false);
-            setShotTimeoutNote(null);
-            setScreenshotUrl(frame);
-            setRawScreenshotUrl(frame);
-            setStudioDraftUrl(frame);
-            setAnnotationHistory([]);
-            showNotice('Captured live tab screenshot.');
-        }
-    };
-
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
         setErrorMsg(null);
@@ -1175,7 +1136,7 @@ export default function QaReporterHost({
 
         setSubmitting(true);
         try {
-            const cleanTargets = pickedTargets.map(({ uid: _uid, ...rest }) => rest);
+            const cleanTargets = pickedTargets.map(({ uid: _uid, is_draft: _isDraft, page_path: _pagePath, ...rest }) => rest);
             const elementPayload =
                 cleanTargets.length > 0 || resolvedSelectedErrors.length > 0
                     ? {
@@ -1202,7 +1163,6 @@ export default function QaReporterHost({
                 console_errors: getCapturedConsoleErrors(true),
                 network_calls: getCapturedNetworkCalls(),
                 screenshot_data_url: screenshotUrl,
-                video_data_url: videoDataUrl,
             };
 
             let csrfToken = csrfTokenFromDom();
@@ -1242,7 +1202,6 @@ export default function QaReporterHost({
             setSelectedErrorItems([]);
             setScreenshotUrl(null);
             setStudioDraftUrl(null);
-            setVideoDataUrl(null);
             setStudioOpen(false);
             setAnnotationHistory([]);
             setHasSavedDraft(false);
@@ -1340,6 +1299,8 @@ export default function QaReporterHost({
             const hydratedTargets: PickedTargetItem[] = rawTargets.map((t, i) => ({
                 ...t,
                 uid: `qa-draft-${Date.now()}-${i}`,
+                is_draft: true,
+                page_path: t.page_path || (typeof parsed.pathname === 'string' ? parsed.pathname : undefined),
             }));
 
             setPickedTargets(hydratedTargets);
@@ -1399,8 +1360,10 @@ export default function QaReporterHost({
 
         const commentedOnly = pickedTargets
             .filter((t) => Boolean(t.note && t.note.trim()))
-            .map(({ uid: _uid, screenshot_data_url, ...rest }) => ({
+            .map(({ uid: _uid, screenshot_data_url, page_path, ...rest }) => ({
                 ...rest,
+                is_draft: true,
+                page_path: page_path || window.location.pathname,
                 screenshot_data_url:
                     screenshot_data_url && screenshot_data_url.length <= 180000 ? screenshot_data_url : null,
             }));
@@ -1533,7 +1496,12 @@ export default function QaReporterHost({
                                     className="flex items-center gap-1.5 truncate cursor-pointer"
                                 >
                                     <span className="font-bold text-emerald-400">#{idx + 1}</span>
-                                    <span className="max-w-[160px] truncate font-sans text-zinc-200">
+                                    {(item.is_draft || Boolean(item.note && item.note.trim())) && (
+                                        <span className="rounded bg-amber-500/20 px-1 py-0.2 font-sans text-[9px] font-semibold text-amber-300">
+                                            Draft
+                                        </span>
+                                    )}
+                                    <span className="max-w-[140px] truncate font-sans text-zinc-200">
                                         {item.note ? item.note.split('\n')[0] : 'Add comment'}
                                     </span>
                                     {item.screenshot_data_url && (
@@ -1691,6 +1659,13 @@ export default function QaReporterHost({
                                                 <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
                                                     #{idx + 1}
                                                 </span>
+                                                {(t.is_draft || Boolean(t.note && t.note.trim())) && (
+                                                    <span className="shrink-0 rounded bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.5 font-sans text-[9px] font-semibold text-amber-300">
+                                                        {t.page_path && typeof window !== 'undefined' && t.page_path !== window.location.pathname
+                                                            ? `Draft · ${t.page_path}`
+                                                            : 'Draft'}
+                                                    </span>
+                                                )}
                                                 <span className="truncate font-sans text-[11px] text-zinc-200">
                                                     {formatFriendlyTargetLabel(t, idx)}
                                                 </span>
@@ -1846,20 +1821,20 @@ export default function QaReporterHost({
             {/* Floating Launcher Pill */}
             <div className="fixed bottom-4 right-4 z-[99990] flex flex-col items-end gap-2">
                 {menuOpen && (
-                    <div className="w-60 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141926] p-2 shadow-2xl text-xs text-slate-900 dark:text-slate-100">
-                        <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                    <div className="w-56 rounded-2xl border border-white/15 bg-black/95 p-1.5 shadow-2xl backdrop-blur-md text-xs text-white">
+                        <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center justify-between">
                             <span>QA · {config.environment || 'staging'}</span>
-                            <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-600 dark:text-amber-400">
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
                                 DEV/QA
                             </span>
                         </div>
                         <button
                             type="button"
                             onClick={() => openReportModal()}
-                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium text-zinc-100 hover:bg-white/10 cursor-pointer"
                         >
-                            <Camera className="h-3.5 w-3.5 text-rose-500" />
-                            <span>Report Problem</span>
+                            <Camera className="h-3.5 w-3.5 text-rose-400" />
+                            <span>Report Issue</span>
                         </button>
                         <button
                             type="button"
@@ -1868,36 +1843,28 @@ export default function QaReporterHost({
                                 setIsFrozen(false);
                                 setIsPicking(true);
                             }}
-                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium text-zinc-100 hover:bg-white/10 cursor-pointer"
                         >
-                            <Crosshair className="h-3.5 w-3.5 text-blue-500" />
-                            <span>Pick Element / Component</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => void startVideoClip()}
-                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                            <Video className="h-3.5 w-3.5 text-purple-500" />
-                            <span>Record Screen Clip (45s)</span>
+                            <Crosshair className="h-3.5 w-3.5 text-emerald-400" />
+                            <span>Pick &amp; Annotate</span>
                         </button>
                         <button
                             type="button"
                             onClick={() => void loadMyReports()}
-                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-medium text-zinc-100 hover:bg-white/10 cursor-pointer"
                         >
-                            <ClipboardList className="h-3.5 w-3.5 text-amber-500" />
-                            <span>My Submitted Reports</span>
+                            <ClipboardList className="h-3.5 w-3.5 text-amber-400" />
+                            <span>My Reports</span>
                         </button>
                         <a
                             href={config.triageUrl || '/_qa'}
                             target="_blank"
                             rel="noreferrer"
                             onClick={() => setMenuOpen(false)}
-                            className="m-0 flex w-full items-center justify-between rounded-xl bg-transparent px-2.5 py-2 font-medium text-slate-700 dark:text-slate-200 no-underline hover:bg-slate-100 dark:hover:bg-slate-800"
+                            className="m-0 flex w-full items-center justify-between rounded-xl bg-transparent px-2.5 py-2 font-medium text-zinc-100 no-underline hover:bg-white/10"
                         >
                             <span className="flex items-center gap-2">
-                                <Shield className="h-3.5 w-3.5 text-emerald-500" />
+                                <Shield className="h-3.5 w-3.5 text-emerald-400" />
                                 <span>Open QA Board</span>
                             </span>
                             <ExternalLink className="h-3 w-3 opacity-60" />
@@ -1950,129 +1917,149 @@ export default function QaReporterHost({
                 </div>
             </div>
 
-            {/* Report Modal (Opens Instantly!) */}
+            {/* Minified Floating Composer Card */}
             {isOpen && (
-                <div className="fixed inset-0 z-[99998] flex items-center justify-center bg-black/60 p-3 sm:p-4 backdrop-blur-sm">
-                    <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141926] text-slate-900 dark:text-slate-100 shadow-2xl">
-                        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
-                            <div className="flex items-center gap-2.5">
-                                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/10 text-rose-500">
-                                    <Bug className="h-4 w-4" />
+                <div className="fixed bottom-16 right-4 z-[99998] flex max-h-[78vh] w-[400px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border border-white/15 bg-black/95 text-white shadow-2xl backdrop-blur-md">
+                    <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3.5 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-rose-500/15 text-rose-400">
+                                <Bug className="h-3.5 w-3.5" />
+                            </span>
+                            <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                    <h2 className="truncate text-xs font-semibold text-white">Report Issue</h2>
+                                    {hasSavedDraft && (
+                                        <span className="rounded bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.2 text-[9px] font-semibold text-amber-300">
+                                            Draft
+                                        </span>
+                                    )}
                                 </div>
-                                <div>
-                                    <h2 className="text-sm font-bold leading-tight">
-                                        Report a Problem ({config.environment || 'staging'})
-                                    </h2>
-                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                        {config.reporter
-                                            ? `Submitting as ${config.reporter.name || config.reporter.email} (${config.reporter.role || config.reporter.guard})`
-                                            : 'Editor file paths, API logs & device metadata are attached automatically'}
-                                    </p>
-                                </div>
+                                <p className="truncate text-[10px] text-zinc-400">
+                                    {config.reporter
+                                        ? `${config.reporter.name || config.reporter.email}`
+                                        : currentComponent || (typeof window !== 'undefined' ? window.location.pathname : 'Current page')}
+                                </p>
                             </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                            {!submittedReceipt && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setIsOpen(false);
+                                        setIsFrozen(false);
+                                        setIsPicking(true);
+                                    }}
+                                    title="Pick & annotate elements on the page"
+                                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] font-medium text-zinc-200 hover:bg-white/20 cursor-pointer"
+                                >
+                                    <Crosshair className="h-3 w-3 text-emerald-400" />
+                                    <span>{pickedTargets.length > 0 ? '+ Pin' : 'Pick'}</span>
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 onClick={() => setIsOpen(false)}
-                                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                className="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white cursor-pointer"
                             >
-                                <X className="h-4 w-4" />
+                                <X className="h-3.5 w-3.5" />
                             </button>
                         </div>
+                    </div>
 
-                        {submittedReceipt ? (
-                            <div className="space-y-4 overflow-y-auto p-5">
-                                <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4">
-                                    <div className="flex items-center justify-between gap-2">
-                                        <span className="text-sm font-bold text-emerald-700 dark:text-emerald-300">
-                                            Saved as {submittedReceipt.reference}
-                                        </span>
-                                        <a
-                                            href={`${config.triageUrl || '/_qa'}?issue=${submittedReceipt.id}`}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            className="m-0 inline-flex items-center gap-1 bg-transparent p-0 text-xs font-semibold text-emerald-700 dark:text-emerald-300 underline"
-                                        >
-                                            <span>Open in QA Board</span>
-                                            <ExternalLink className="h-3 w-3" />
-                                        </a>
-                                    </div>
-                                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                                        Copy this Markdown packet straight to an agent, or manage it from the QA Board / CLI / MCP.
-                                    </p>
-                                </div>
-
-                                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-3.5">
-                                    <div className="mb-2 flex items-center justify-between">
-                                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                                            Agent-Ready Markdown Packet
-                                        </span>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                void navigator.clipboard?.writeText(submittedReceipt.prompt);
-                                                setCopiedPrompt(true);
-                                                window.setTimeout(() => setCopiedPrompt(false), 2000);
-                                            }}
-                                            className="inline-flex items-center gap-1 rounded-xl bg-slate-900 dark:bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
-                                        >
-                                            {copiedPrompt ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                                            <span>{copiedPrompt ? 'Copied!' : 'Copy Prompt'}</span>
-                                        </button>
-                                    </div>
-                                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                                        {submittedReceipt.prompt}
-                                    </pre>
-                                </div>
-
-                                <div className="flex justify-end gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => setSubmittedReceipt(null)}
-                                        className="rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    {submittedReceipt ? (
+                        <div className="qa-slim-scroll flex-1 space-y-3 overflow-y-auto p-3.5 text-xs">
+                            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-semibold text-emerald-300">
+                                        Saved as {submittedReceipt.reference}
+                                    </span>
+                                    <a
+                                        href={`${config.triageUrl || '/_qa'}?issue=${submittedReceipt.id}`}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="m-0 inline-flex items-center gap-1 bg-transparent p-0 text-[11px] font-semibold text-emerald-300 underline"
                                     >
-                                        Report Another
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsOpen(false)}
-                                        className="rounded-xl bg-slate-900 dark:bg-blue-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-                                    >
-                                        Done
-                                    </button>
+                                        <span>QA Board</span>
+                                        <ExternalLink className="h-3 w-3" />
+                                    </a>
                                 </div>
+                                <p className="mt-1 text-[11px] text-zinc-300">
+                                    Copy the packet below for your coding agent or inspect it on the QA board.
+                                </p>
                             </div>
-                        ) : (
-                            <form onSubmit={handleSubmit} className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+
+                            <div className="rounded-xl border border-white/10 bg-zinc-900/90 p-2.5">
+                                <div className="mb-1.5 flex items-center justify-between">
+                                    <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                                        Agent Prompt
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            void navigator.clipboard?.writeText(submittedReceipt.prompt);
+                                            setCopiedPrompt(true);
+                                            window.setTimeout(() => setCopiedPrompt(false), 2000);
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[10px] font-semibold text-black hover:bg-zinc-200 cursor-pointer"
+                                    >
+                                        {copiedPrompt ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                        <span>{copiedPrompt ? 'Copied' : 'Copy'}</span>
+                                    </button>
+                                </div>
+                                <pre className="qa-slim-scroll max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[10px] leading-relaxed text-zinc-300">
+                                    {submittedReceipt.prompt}
+                                </pre>
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setSubmittedReceipt(null)}
+                                    className="rounded-xl border border-white/15 px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/10 cursor-pointer"
+                                >
+                                    Report Another
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsOpen(false)}
+                                    className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                                >
+                                    Done
+                                </button>
+                            </div>
+                        </div>
+                    ) : (
+                        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col text-xs">
+                            <div className="qa-slim-scroll flex-1 space-y-2.5 overflow-y-auto p-3.5">
                                 {errorMsg && (
-                                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-600 dark:text-rose-400 font-medium">
+                                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-medium text-rose-200">
                                         {errorMsg}
                                     </div>
                                 )}
 
                                 {(failedCount > 0 || backgroundCount > 0) && (
-                                    <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                                                {failedCount > 0
-                                                    ? `${failedCount} Error(s) captured on this page`
-                                                    : 'No blocking errors'}
-                                                {backgroundCount > 0 ? ` · ${backgroundCount} background fail(s)` : ''}
+                                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2 space-y-1.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[10px] font-semibold text-amber-300">
+                                                {failedCount > 0 ? `${failedCount} error(s)` : 'Errors'}
+                                                {backgroundCount > 0 ? ` · ${backgroundCount} background` : ''}
                                             </span>
-                                            <div className="flex items-center gap-1.5">
+                                            <div className="flex items-center gap-1">
                                                 {backgroundCount > 0 && (
                                                     <button
                                                         type="button"
                                                         onClick={() => setShowBackgroundErrors((p) => !p)}
-                                                        className="rounded-lg border border-amber-500/30 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+                                                        className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-200 hover:bg-white/20 cursor-pointer"
                                                     >
-                                                        {showBackgroundErrors ? 'Hide Background' : 'Show Background'}
+                                                        {showBackgroundErrors ? 'Hide bg' : 'Show bg'}
                                                     </button>
                                                 )}
                                                 {!title.trim() && (
                                                     <button
                                                         type="button"
                                                         onClick={prefillFromFailure}
-                                                        className="rounded-lg bg-amber-500 px-2.5 py-0.5 text-[10px] font-semibold text-slate-950 hover:opacity-90 cursor-pointer"
+                                                        className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-black hover:bg-amber-400 cursor-pointer"
                                                     >
                                                         Auto-fill
                                                     </button>
@@ -2080,7 +2067,7 @@ export default function QaReporterHost({
                                             </div>
                                         </div>
 
-                                        <div className="flex flex-wrap gap-1.5">
+                                        <div className="qa-slim-scroll flex max-h-20 flex-wrap gap-1 overflow-y-auto">
                                             {allErrorChips
                                                 .filter((chip) => showBackgroundErrors || !chip.isBackground)
                                                 .map((chip) => {
@@ -2090,14 +2077,14 @@ export default function QaReporterHost({
                                                             key={chip.baseKey}
                                                             type="button"
                                                             onClick={() => toggleErrorSelection(chip.baseKey)}
-                                                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] cursor-pointer ${
+                                                            className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 font-mono text-[10px] cursor-pointer ${
                                                                 checked
                                                                     ? 'border-rose-500 bg-rose-500 text-white font-semibold'
-                                                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                                                                    : 'border-white/10 bg-zinc-900 text-zinc-300 hover:border-white/25'
                                                             }`}
                                                         >
                                                             <span>{checked ? '✓' : '+'}</span>
-                                                            <span className="max-w-[260px] truncate">{chip.label}</span>
+                                                            <span className="max-w-[210px] truncate">{chip.label}</span>
                                                         </button>
                                                     );
                                                 })}
@@ -2105,172 +2092,161 @@ export default function QaReporterHost({
                                     </div>
                                 )}
 
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                    <div className="space-y-1.5 sm:col-span-2">
-                                        <label className="font-semibold">Issue Summary *</label>
-                                        <input
-                                            type="text"
-                                            required
-                                            autoFocus
-                                            value={title}
-                                            onChange={(e) => setTitle(e.target.value)}
-                                            placeholder="e.g. Export button fails & header card wraps on mobile"
-                                            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500/30"
-                                        />
-                                    </div>
-                                    <div className="space-y-1.5">
-                                        <label className="font-semibold">Severity</label>
-                                        <select
-                                            value={severity}
-                                            onChange={(e) => setSeverity(e.target.value as typeof severity)}
-                                            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
-                                        >
-                                            <option value="critical">Critical (Blocker)</option>
-                                            <option value="high">High (Broken flow)</option>
-                                            <option value="medium">Medium</option>
-                                            <option value="low">Low (Polish)</option>
-                                        </select>
-                                    </div>
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="text"
+                                        required
+                                        autoFocus
+                                        value={title}
+                                        onChange={(e) => setTitle(e.target.value)}
+                                        placeholder="Summary of issue *"
+                                        className="min-w-0 flex-1 rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
+                                    />
+                                    <select
+                                        value={severity}
+                                        onChange={(e) => setSeverity(e.target.value as typeof severity)}
+                                        aria-label="Severity"
+                                        className="w-24 shrink-0 rounded-xl border border-white/10 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-200 outline-none focus:border-emerald-500/60"
+                                    >
+                                        <option value="critical">Critical</option>
+                                        <option value="high">High</option>
+                                        <option value="medium">Medium</option>
+                                        <option value="low">Low</option>
+                                    </select>
                                 </div>
 
                                 {!config.reporter && (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                        <div className="space-y-1.5">
-                                            <label className="font-semibold">Your Name (optional)</label>
-                                            <input
-                                                type="text"
-                                                value={guestName}
-                                                onChange={(e) => setGuestName(e.target.value)}
-                                                placeholder="Client / QA Name"
-                                                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
-                                            />
-                                        </div>
-                                        <div className="space-y-1.5">
-                                            <label className="font-semibold">Your Email (optional)</label>
-                                            <input
-                                                type="email"
-                                                value={guestEmail}
-                                                onChange={(e) => setGuestEmail(e.target.value)}
-                                                placeholder="tester@company.com"
-                                                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
-                                            />
-                                        </div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <input
+                                            type="text"
+                                            value={guestName}
+                                            onChange={(e) => setGuestName(e.target.value)}
+                                            placeholder="Name (optional)"
+                                            className="rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
+                                        />
+                                        <input
+                                            type="email"
+                                            value={guestEmail}
+                                            onChange={(e) => setGuestEmail(e.target.value)}
+                                            placeholder="Email (optional)"
+                                            className="rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
+                                        />
                                     </div>
                                 )}
 
-                                <div className="space-y-1.5">
-                                    <label className="font-semibold">Steps / Expected vs Actual</label>
-                                    <textarea
-                                        rows={3}
-                                        value={description}
-                                        onChange={(e) => setDescription(e.target.value)}
-                                        placeholder="What did you click, what happened, and what should happen instead?"
-                                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500/30"
-                                    />
-                                </div>
+                                <textarea
+                                    rows={2}
+                                    value={description}
+                                    onChange={(e) => setDescription(e.target.value)}
+                                    placeholder="Details, expected vs actual (optional)..."
+                                    className="qa-slim-scroll w-full resize-none rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs leading-snug text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
+                                />
 
-                                {/* Auto-Attached Code Files + Multi-Target Selector */}
-                                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-3.5 space-y-2.5">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <span className="inline-flex items-center gap-1.5 font-semibold">
-                                            <FileCode2 className="h-3.5 w-3.5 text-blue-500" />
-                                            <span>Selected Annotations ({pickedTargets.length})</span>
-                                        </span>
-                                        <div className="flex items-center gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setIsOpen(false);
-                                                    setIsFrozen(false);
-                                                    setIsPicking(true);
-                                                }}
-                                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 font-semibold hover:bg-slate-100 cursor-pointer"
-                                            >
-                                                <Crosshair className="h-3 w-3 text-blue-500" />
-                                                <span>{pickedTargets.length > 0 ? '+ Add More Targets' : 'Pick Target(s)'}</span>
-                                            </button>
-                                            {pickedTargets.length > 0 && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setPickedTargets([]);
-                                                        pickedDomElementsRef.current.clear();
-                                                        pinnedBoxDomRefs.current.clear();
-                                                        pinnedChildHistoryRef.current.clear();
-                                                    }}
-                                                    className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                                                    title="Clear all targets"
-                                                >
-                                                    <Trash2 className="h-3.5 w-3.5" />
-                                                </button>
-                                            )}
+                                {(pickedTargets.length > 0 || guessedFile) && (
+                                    <div className="rounded-xl border border-white/10 bg-zinc-900/70 p-2.5 space-y-2">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
+                                                <FileCode2 className="h-3.5 w-3.5 text-emerald-400" />
+                                                <span>Pins ({pickedTargets.length})</span>
+                                            </span>
+                                            <div className="flex items-center gap-1.5">
+                                                {pickedTargets.length > 0 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setPickedTargets([]);
+                                                            pickedDomElementsRef.current.clear();
+                                                            pinnedBoxDomRefs.current.clear();
+                                                            pinnedChildHistoryRef.current.clear();
+                                                        }}
+                                                        className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                                                        title="Clear all pins"
+                                                    >
+                                                        <Trash2 className="h-3 w-3" />
+                                                    </button>
+                                                )}
+                                            </div>
                                         </div>
-                                    </div>
-                                    {guessedFile && (
-                                        <div className="rounded-lg border border-blue-500/20 bg-blue-500/5 px-2.5 py-1.5 font-mono text-[11px] text-blue-700 dark:text-blue-300">
-                                            Page: {guessedFile}
-                                        </div>
-                                    )}
-                                    {pickedTargets.length > 0 && (
-                                        <div className="space-y-2">
-                                            {pickedTargets.map((item, idx) => (
-                                                <div
-                                                    key={item.uid || `${item.selector}-${idx}`}
-                                                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-2"
-                                                >
-                                                    <div className="flex items-center justify-between gap-2">
-                                                        <span className="font-semibold text-[11px] text-emerald-600 dark:text-emerald-400 truncate">
-                                                            #{idx + 1} · {formatFriendlyTargetLabel(item, idx)}
-                                                        </span>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                if (item.uid) {
-                                                                    pickedDomElementsRef.current.delete(item.uid);
-                                                                    pinnedBoxDomRefs.current.delete(item.uid);
-                                                                }
-                                                                setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
-                                                            }}
-                                                            className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                                                        >
-                                                            <X className="h-3.5 w-3.5" />
-                                                        </button>
-                                                    </div>
-                                                    {item.screenshot_data_url && (
-                                                        <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 p-1">
+
+                                        {guessedFile && (
+                                            <div className="truncate rounded-lg bg-black/50 px-2 py-1 font-mono text-[10px] text-zinc-400">
+                                                {guessedFile}
+                                            </div>
+                                        )}
+
+                                        {pickedTargets.length > 0 && (
+                                            <div className="space-y-1.5">
+                                                {pickedTargets.map((item, idx) => (
+                                                    <div
+                                                        key={item.uid || `${item.selector}-${idx}`}
+                                                        className="rounded-lg border border-white/10 bg-black/60 p-2 space-y-1.5"
+                                                    >
+                                                        <div className="flex items-center justify-between gap-1.5">
+                                                            <div className="flex min-w-0 items-center gap-1.5">
+                                                                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
+                                                                    #{idx + 1}
+                                                                </span>
+                                                                {(item.is_draft || Boolean(item.note && item.note.trim())) && (
+                                                                    <span className="shrink-0 rounded bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.2 text-[9px] font-semibold text-amber-300">
+                                                                        {item.page_path &&
+                                                                        typeof window !== 'undefined' &&
+                                                                        item.page_path !== window.location.pathname
+                                                                            ? `Draft · ${item.page_path}`
+                                                                            : 'Draft'}
+                                                                    </span>
+                                                                )}
+                                                                <span className="truncate text-[11px] text-zinc-300">
+                                                                    {formatFriendlyTargetLabel(item, idx)}
+                                                                </span>
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    if (item.uid) {
+                                                                        pickedDomElementsRef.current.delete(item.uid);
+                                                                        pinnedBoxDomRefs.current.delete(item.uid);
+                                                                        pinnedChildHistoryRef.current.delete(item.uid);
+                                                                    }
+                                                                    setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
+                                                                }}
+                                                                className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                                                            >
+                                                                <X className="h-3 w-3" />
+                                                            </button>
+                                                        </div>
+                                                        {item.screenshot_data_url && (
                                                             <img
                                                                 src={item.screenshot_data_url}
-                                                                alt={`Component #${idx + 1}`}
-                                                                className="max-h-28 w-auto object-contain"
+                                                                alt={`Pin #${idx + 1}`}
+                                                                className="max-h-20 max-w-full rounded border border-white/10 bg-zinc-950 object-contain"
                                                             />
-                                                        </div>
-                                                    )}
-                                                    <textarea
-                                                        rows={2}
-                                                        value={item.note || ''}
-                                                        onChange={(e) => {
-                                                            const val = e.target.value;
-                                                            setPickedTargets((prev) =>
-                                                                prev.map((t, i) => (i === idx ? { ...t, note: val } : t)),
-                                                            );
-                                                        }}
-                                                        placeholder={`Optional multi-line comment for target #${idx + 1}...`}
-                                                        className="qa-slim-scroll w-full resize-y rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-[11px] leading-relaxed"
-                                                    />
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
+                                                        )}
+                                                        <textarea
+                                                            rows={2}
+                                                            value={item.note || ''}
+                                                            onChange={(e) => {
+                                                                const val = e.target.value;
+                                                                setPickedTargets((prev) =>
+                                                                    prev.map((t, i) => (i === idx ? { ...t, note: val } : t)),
+                                                                );
+                                                            }}
+                                                            placeholder={`Comment on #${idx + 1}...`}
+                                                            className="qa-slim-scroll w-full resize-none rounded-lg border border-white/10 bg-zinc-950 px-2 py-1 text-[11px] leading-snug text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
+                                                        />
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
 
-                                {/* Optional Full-Viewport Screenshot / Clip (Skipped automatically when components are cropped) */}
                                 {(pickedTargets.length === 0 || screenshotUrl || capturingShot) ? (
-                                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-3.5 space-y-2.5">
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <span className="font-semibold">
-                                                {pickedTargets.length > 0 ? 'Optional Full Page Screenshot' : 'Screenshot (or Ctrl+V paste)'}
+                                    <div className="rounded-xl border border-white/10 bg-zinc-900/70 p-2.5 space-y-2">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[11px] font-semibold text-zinc-200">
+                                                {pickedTargets.length > 0 ? 'Full Page Preview' : 'Screenshot (Ctrl+V)'}
                                             </span>
-                                            <div className="flex flex-wrap items-center gap-1.5">
+                                            <div className="flex items-center gap-1">
                                                 {screenshotUrl && (
                                                     <button
                                                         type="button"
@@ -2280,22 +2256,13 @@ export default function QaReporterHost({
                                                             setPendingTextAnchor(null);
                                                             setStudioOpen(true);
                                                         }}
-                                                        className="inline-flex items-center gap-1 rounded-xl border border-blue-500/40 bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                                                        className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[10px] font-medium text-white hover:bg-white/20 cursor-pointer"
                                                     >
                                                         <Pencil className="h-3 w-3" />
-                                                        <span>Annotate Studio</span>
+                                                        <span>Annotate</span>
                                                     </button>
                                                 )}
-                                                <button
-                                                    type="button"
-                                                    onClick={() => void handleCaptureTabScreen()}
-                                                    title="Capture pixel-perfect live browser tab frame (works for video/canvas/iframes)"
-                                                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 font-semibold hover:bg-slate-100 cursor-pointer"
-                                                >
-                                                    <MonitorPlay className="h-3 w-3 text-emerald-500" />
-                                                    <span>Capture Tab</span>
-                                                </button>
-                                                <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 font-semibold hover:bg-slate-100 cursor-pointer">
+                                                <label className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[10px] font-medium text-zinc-200 hover:bg-white/20 cursor-pointer">
                                                     <Upload className="h-3 w-3" />
                                                     <span>Upload</span>
                                                     <input type="file" accept="image/*" className="hidden" onChange={handleFileUpload} />
@@ -2307,19 +2274,19 @@ export default function QaReporterHost({
                                                             setScreenshotUrl(null);
                                                             setStudioDraftUrl(null);
                                                         }}
-                                                        className="text-slate-400 hover:text-rose-500 cursor-pointer p-1"
+                                                        className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
                                                     >
-                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                        <Trash2 className="h-3 w-3" />
                                                     </button>
                                                 )}
                                             </div>
                                         </div>
 
                                         {capturingShot && (
-                                            <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2.5 text-[11px] text-slate-500">
-                                                <span className="inline-flex items-center gap-2">
-                                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />
-                                                    <span>Capturing page preview in background...</span>
+                                            <div className="flex items-center justify-between rounded-lg bg-black/50 px-2.5 py-1.5 text-[10px] text-zinc-400">
+                                                <span className="inline-flex items-center gap-1.5">
+                                                    <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
+                                                    <span>Capturing preview...</span>
                                                 </span>
                                                 <button
                                                     type="button"
@@ -2327,7 +2294,7 @@ export default function QaReporterHost({
                                                         captureGenRef.current++;
                                                         setCapturingShot(false);
                                                     }}
-                                                    className="text-rose-500 font-semibold hover:underline cursor-pointer"
+                                                    className="font-semibold text-rose-400 hover:underline cursor-pointer"
                                                 >
                                                     Skip
                                                 </button>
@@ -2335,86 +2302,70 @@ export default function QaReporterHost({
                                         )}
 
                                         {shotTimeoutNote && !screenshotUrl && !capturingShot && (
-                                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                                            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-200">
                                                 {shotTimeoutNote}
                                             </div>
                                         )}
 
                                         {screenshotUrl && (
-                                            <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-black/5">
-                                                <img
-                                                    src={screenshotUrl}
-                                                    alt="Captured QA viewport"
-                                                    className="h-auto max-h-48 w-full object-contain"
-                                                />
-                                            </div>
+                                            <img
+                                                src={screenshotUrl}
+                                                alt="Captured QA viewport"
+                                                className="max-h-28 w-full rounded-lg border border-white/10 bg-black object-contain"
+                                            />
                                         )}
                                     </div>
                                 ) : (
-                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
-                                        <span>Component crops attached directly — full-page capture skipped.</span>
+                                    <div className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-white/10 px-2.5 py-1.5 text-[10px] text-zinc-400">
+                                        <span>Component crops attached cleanly.</span>
                                         <button
                                             type="button"
                                             onClick={triggerBackgroundScreenshot}
-                                            className="font-semibold text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+                                            className="font-medium text-emerald-400 hover:underline cursor-pointer"
                                         >
-                                            + Capture Full Page
+                                            + Full Page
                                         </button>
                                     </div>
                                 )}
+                            </div>
 
-                                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                                    <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">
-                                        Page: <strong className="text-slate-900 dark:text-slate-200">{currentComponent || 'Page'}</strong>
+                            <div className="flex items-center justify-between gap-2 border-t border-white/10 bg-black/95 px-3.5 py-2.5">
+                                <div className="flex items-center gap-2 text-[10px] text-zinc-400">
+                                    <span>{getCapturedBreadcrumbs().length} steps</span>
+                                    <span>·</span>
+                                    <span className={failedCount + recentErrors.length > 0 ? 'text-rose-400' : ''}>
+                                        {failedCount + recentErrors.length} err
                                     </span>
-                                    <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">
-                                        Steps: <strong className="text-slate-900 dark:text-slate-200">{getCapturedBreadcrumbs().length}</strong>
-                                    </span>
-                                    <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">
-                                        API calls: <strong className="text-slate-900 dark:text-slate-200">{recentNetwork.length}</strong>
-                                        {failedCount > 0 && <span className="text-rose-500"> ({failedCount} failed)</span>}
-                                    </span>
-                                    <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">
-                                        Console errors:{' '}
-                                        <strong className={recentErrors.length > 0 ? 'text-rose-500' : 'text-slate-900 dark:text-slate-200'}>
-                                            {recentErrors.length}
-                                        </strong>
-                                    </span>
-                                    {videoDataUrl && (
-                                        <span className="inline-flex items-center gap-1 rounded-lg bg-purple-500/15 px-2 py-1 text-purple-600 dark:text-purple-300 font-semibold">
-                                            <Video className="h-3 w-3" />
-                                            <span>Screen clip ready</span>
-                                            <button
-                                                type="button"
-                                                onClick={() => setVideoDataUrl(null)}
-                                                className="ml-1 text-rose-500 hover:underline cursor-pointer"
-                                            >
-                                                ×
-                                            </button>
-                                        </span>
+                                    {(hasSavedDraft || pickedTargets.length > 0 || title.trim() || description.trim()) && (
+                                        <button
+                                            type="button"
+                                            onClick={clearAllDraftData}
+                                            className="ml-1 text-zinc-400 hover:text-rose-400 underline cursor-pointer"
+                                        >
+                                            Clear
+                                        </button>
                                     )}
                                 </div>
-
-                                <div className="flex items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-800 pt-3">
+                                <div className="flex items-center gap-1.5">
                                     <button
                                         type="button"
                                         onClick={() => setIsOpen(false)}
-                                        className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                        className="rounded-xl border border-white/15 px-3 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-white/10 cursor-pointer"
                                     >
                                         Cancel
                                     </button>
                                     <button
                                         type="submit"
                                         disabled={submitting}
-                                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 dark:bg-blue-600 px-4 py-2 font-semibold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
                                     >
-                                        <Send className="h-3.5 w-3.5" />
-                                        <span>{submitting ? 'Sending...' : 'Submit Issue'}</span>
+                                        <Send className="h-3 w-3" />
+                                        <span>{submitting ? 'Sending...' : 'Submit'}</span>
                                     </button>
                                 </div>
-                            </form>
-                        )}
-                    </div>
+                            </div>
+                        </form>
+                    )}
                 </div>
             )}
 
@@ -2599,21 +2550,6 @@ export default function QaReporterHost({
                         className="rounded-lg p-1 text-slate-400 hover:text-white cursor-pointer"
                     >
                         <X className="h-3.5 w-3.5" />
-                    </button>
-                </div>
-            )}
-
-            {/* Active Screen Recording Floating Bar */}
-            {isRecordingClip && (
-                <div className="fixed top-4 left-1/2 z-[2147483647] -translate-x-1/2 flex items-center gap-3 rounded-full border border-rose-500/40 bg-slate-950 px-4 py-2 text-xs font-semibold text-white shadow-2xl">
-                    <span className="h-2.5 w-2.5 rounded-full bg-rose-500 animate-ping" />
-                    <span>Recording Clip ({recordSeconds}s / 45s)</span>
-                    <button
-                        type="button"
-                        onClick={() => void stopVideoClip()}
-                        className="rounded-full bg-rose-600 px-3 py-1 text-[11px] hover:bg-rose-500 cursor-pointer"
-                    >
-                        Stop & Attach
                     </button>
                 </div>
             )}
