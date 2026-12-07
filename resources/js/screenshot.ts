@@ -60,6 +60,7 @@ export async function captureElementScreenshot(element: Element): Promise<string
             scale: 1,
             quality: 0.88,
             timeout: 2000,
+            height: Math.ceil(rect.height + 6),
             backgroundColor: resolveOpaqueBackground(element),
             fetch: {
                 requestInit: {

@@ -17,6 +17,7 @@ import {
     FileCode2,
     Loader2,
     Lock,
+    MessageSquare,
     MonitorPlay,
     Pencil,
     RotateCcw,
@@ -247,6 +248,7 @@ export default function QaReporterHost({
     const [guestEmail, setGuestEmail] = useState(() => (typeof window !== 'undefined' ? getStoredGuestIdentity().email : ''));
     const [pickedTargets, setPickedTargets] = useState<PickedTargetItem[]>([]);
     const [editingTargetIdx, setEditingTargetIdx] = useState<number | null>(null);
+    const [showTargetsDrawer, setShowTargetsDrawer] = useState(false);
     const [selectedErrorItems, setSelectedErrorItems] = useState<string[]>([]);
     const [showBackgroundErrors, setShowBackgroundErrors] = useState(false);
     const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
@@ -301,6 +303,7 @@ export default function QaReporterHost({
     const pickedDomElementsRef = useRef<Map<string, Element>>(new Map());
     const pinnedBoxDomRefs = useRef<Map<string, HTMLDivElement>>(new Map());
     const childHistoryRef = useRef<Element[]>([]);
+    const pinnedChildHistoryRef = useRef<Map<string, Element[]>>(new Map());
     const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
     const frozenRef = useRef(false);
     const rafIdRef = useRef<number | null>(null);
@@ -380,7 +383,7 @@ export default function QaReporterHost({
         setActiveTargetLabel('');
     }, []);
 
-    const paintTargetOverlay = useCallback((element: Element | null) => {
+    const paintTargetOverlay = useCallback((element: Element | null, clearHoverRef = true) => {
         const boxEl = overlayBoxRef.current;
         const badgeEl = overlayBadgeRef.current;
         if (!boxEl || !badgeEl) {
@@ -390,7 +393,9 @@ export default function QaReporterHost({
         if (!element || !document.contains(element) || element.closest('[data-qa-reporter-ignore="true"]')) {
             boxEl.style.opacity = '0';
             badgeEl.style.opacity = '0';
-            currentHoverElementRef.current = null;
+            if (clearHoverRef) {
+                currentHoverElementRef.current = null;
+            }
             return;
         }
 
@@ -443,7 +448,61 @@ export default function QaReporterHost({
         }
     }, []);
 
+    const syncPinnedOverlays = useCallback(() => {
+        pinnedBoxDomRefs.current.forEach((boxEl, uid) => {
+            const targetEl = pickedDomElementsRef.current.get(uid);
+            if (!targetEl || !document.contains(targetEl)) {
+                boxEl.style.opacity = '0';
+                return;
+            }
+            const rect = targetEl.getBoundingClientRect();
+            const outOfViewport = rect.bottom < -40 || rect.top > window.innerHeight + 40;
+            boxEl.style.opacity = outOfViewport ? '0' : '1';
+            boxEl.style.transform = `translate3d(${Math.round(rect.left)}px, ${Math.round(rect.top)}px, 0)`;
+            boxEl.style.width = `${Math.max(8, Math.round(rect.width))}px`;
+            boxEl.style.height = `${Math.max(8, Math.round(rect.height))}px`;
+        });
+    }, []);
+
+    const replacePinnedTargetElement = useCallback(
+        (targetIdx: number, nextEl: Element) => {
+            const existing = pickedTargets[targetIdx];
+            if (!existing || !document.contains(nextEl)) {
+                return;
+            }
+            const uid = existing.uid || `qa-t-${Date.now()}`;
+            pickedDomElementsRef.current.set(uid, nextEl);
+            const updatedInfo = inspectDomElement(nextEl);
+            setPickedTargets((prev) =>
+                prev.map((t, i) => (i === targetIdx ? { ...updatedInfo, uid, note: t.note, screenshot_data_url: t.screenshot_data_url } : t)),
+            );
+            window.requestAnimationFrame(syncPinnedOverlays);
+            void captureElementScreenshot(nextEl).then((shot) => {
+                if (!shot) {
+                    return;
+                }
+                setPickedTargets((prev) => prev.map((t) => (t.uid === uid ? { ...t, screenshot_data_url: shot } : t)));
+            });
+        },
+        [pickedTargets, syncPinnedOverlays],
+    );
+
     const stepTargetParent = useCallback(() => {
+        if (!isFrozen && (editingTargetIdx !== null || pickedTargets.length > 0)) {
+            const targetIdx = editingTargetIdx ?? pickedTargets.length - 1;
+            const targetItem = pickedTargets[targetIdx];
+            const uid = targetItem?.uid;
+            const el = uid ? pickedDomElementsRef.current.get(uid) : null;
+            const parent = el?.parentElement;
+            if (uid && el && parent && parent !== document.body && parent !== document.documentElement) {
+                const stack = pinnedChildHistoryRef.current.get(uid) || [];
+                stack.push(el);
+                pinnedChildHistoryRef.current.set(uid, stack);
+                replacePinnedTargetElement(targetIdx, parent);
+                return;
+            }
+        }
+
         const current = currentHoverElementRef.current;
         if (!current) {
             return;
@@ -454,14 +513,26 @@ export default function QaReporterHost({
         }
         childHistoryRef.current.push(current);
         paintTargetOverlay(parent);
-    }, [paintTargetOverlay]);
+    }, [editingTargetIdx, isFrozen, paintTargetOverlay, pickedTargets, replacePinnedTargetElement]);
 
     const stepTargetChild = useCallback(() => {
+        if (!isFrozen && (editingTargetIdx !== null || pickedTargets.length > 0)) {
+            const targetIdx = editingTargetIdx ?? pickedTargets.length - 1;
+            const targetItem = pickedTargets[targetIdx];
+            const uid = targetItem?.uid;
+            const stack = uid ? pinnedChildHistoryRef.current.get(uid) : null;
+            const prevEl = stack?.pop();
+            if (uid && prevEl && document.contains(prevEl)) {
+                replacePinnedTargetElement(targetIdx, prevEl);
+                return;
+            }
+        }
+
         const prev = childHistoryRef.current.pop();
         if (prev && document.contains(prev)) {
             paintTargetOverlay(prev);
         }
-    }, [paintTargetOverlay]);
+    }, [editingTargetIdx, isFrozen, paintTargetOverlay, pickedTargets, replacePinnedTargetElement]);
 
     const triggerBackgroundScreenshot = useCallback(() => {
         const gen = ++captureGenRef.current;
@@ -495,6 +566,7 @@ export default function QaReporterHost({
             setIsPicking(false);
             setIsFrozen(false);
             setEditingTargetIdx(null);
+            setShowTargetsDrawer(false);
             hidePickerOverlay();
             setSubmittedReceipt(null);
             setErrorMsg(null);
@@ -508,7 +580,7 @@ export default function QaReporterHost({
             if (activeTargets.length > 0 && !title.trim()) {
                 const noted = activeTargets.find((t) => t.note && t.note.trim());
                 if (noted?.note) {
-                    setTitle(noted.note.trim().slice(0, 120));
+                    setTitle(noted.note.replace(/\s+/g, ' ').trim().slice(0, 120));
                 }
             }
 
@@ -565,22 +637,6 @@ export default function QaReporterHost({
         }, 1000);
     };
 
-    const syncPinnedOverlays = useCallback(() => {
-        pinnedBoxDomRefs.current.forEach((boxEl, uid) => {
-            const targetEl = pickedDomElementsRef.current.get(uid);
-            if (!targetEl || !document.contains(targetEl)) {
-                boxEl.style.opacity = '0';
-                return;
-            }
-            const rect = targetEl.getBoundingClientRect();
-            const outOfViewport = rect.bottom < -40 || rect.top > window.innerHeight + 40;
-            boxEl.style.opacity = outOfViewport ? '0' : '1';
-            boxEl.style.transform = `translate3d(${Math.round(rect.left)}px, ${Math.round(rect.top)}px, 0)`;
-            boxEl.style.width = `${Math.max(8, Math.round(rect.width))}px`;
-            boxEl.style.height = `${Math.max(8, Math.round(rect.height))}px`;
-        });
-    }, []);
-
     const handleSelectHoveredTarget = useCallback(
         (target: Element, copyOnly: boolean) => {
             const info = inspectDomElement(target);
@@ -607,6 +663,7 @@ export default function QaReporterHost({
             setPickedTargets((prev) => {
                 const next = [...prev, item];
                 setEditingTargetIdx(next.length - 1);
+                setShowTargetsDrawer(false);
                 return next;
             });
 
@@ -762,8 +819,12 @@ export default function QaReporterHost({
                 }
 
                 const rawEl = document.elementFromPoint(pt.x, pt.y);
-                if (!rawEl || rawEl.closest('[data-qa-reporter-ignore="true"]')) {
-                    paintTargetOverlay(null);
+                if (!rawEl) {
+                    paintTargetOverlay(null, true);
+                    return;
+                }
+                if (rawEl.closest('[data-qa-reporter-ignore="true"]')) {
+                    paintTargetOverlay(null, false);
                     return;
                 }
 
@@ -1210,7 +1271,7 @@ export default function QaReporterHost({
                 </div>
             )}
 
-            {/* Sharp Minimal 1px Element Highlighter */}
+            {/* Sharp Minimal 1px Element Highlighter + Pure Black Tag */}
             <div
                 ref={overlayBoxRef}
                 data-qa-reporter-ignore="true"
@@ -1219,9 +1280,9 @@ export default function QaReporterHost({
                     left: 0,
                     top: 0,
                     zIndex: 2147483644,
-                    border: '1px solid #2563eb',
+                    border: '1px solid #3b82f6',
                     borderRadius: 0,
-                    backgroundColor: 'rgba(37, 99, 235, 0.04)',
+                    backgroundColor: 'rgba(59, 130, 246, 0.04)',
                 }}
                 className="pointer-events-none fixed will-change-transform"
             />
@@ -1235,14 +1296,14 @@ export default function QaReporterHost({
                     zIndex: 2147483646,
                     borderRadius: 0,
                 }}
-                className="pointer-events-none fixed flex max-w-[380px] items-center gap-1.5 border border-blue-500/70 bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] text-white will-change-transform"
+                className="pointer-events-none fixed flex max-w-[380px] items-center gap-1.5 border border-white/15 bg-black/95 px-2 py-0.5 font-mono text-[10px] text-white will-change-transform"
             >
-                <span ref={badgeCompRef} className="shrink-0 font-semibold text-blue-300" />
-                <span ref={badgeSelRef} className="truncate text-slate-300" />
-                <span ref={badgeDimRef} className="shrink-0 text-slate-400" />
+                <span ref={badgeCompRef} className="shrink-0 font-semibold text-white" />
+                <span ref={badgeSelRef} className="truncate text-zinc-400" />
+                <span ref={badgeDimRef} className="shrink-0 text-zinc-500" />
             </div>
 
-            {/* Pinned Multi-Targets (scroll-synced 1px overlays with inline commenting) */}
+            {/* Pinned Multi-Targets (scroll-synced 1px overlays with styled multi-line comment card) */}
             {isPicking &&
                 pickedTargets.map((item, idx) => {
                     const keyId = item.uid || `${item.selector}-${idx}`;
@@ -1254,8 +1315,8 @@ export default function QaReporterHost({
                     const boxHeight = rect ? Math.max(8, Math.round(rect.height)) : Math.max(8, item.bounds.height);
                     const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1200;
                     const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
-                    const showPopoverAbove = boxTop + boxHeight + 70 > viewportH;
-                    const alignPopoverRight = boxLeft + 264 > viewportW;
+                    const showPopoverAbove = boxTop + boxHeight + 170 > viewportH;
+                    const alignPopoverRight = boxLeft + 324 > viewportW;
                     const isEditing = editingTargetIdx === idx;
                     return (
                         <div
@@ -1283,7 +1344,7 @@ export default function QaReporterHost({
                         >
                             <div
                                 data-qa-reporter-ignore="true"
-                                className={`pointer-events-auto absolute -top-5 flex max-w-[280px] items-center gap-1 bg-emerald-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white ${
+                                className={`pointer-events-auto absolute -top-5 flex max-w-[280px] items-center gap-1.5 border border-emerald-500/40 bg-black/95 px-2 py-0.5 font-mono text-[10px] text-white shadow ${
                                     alignPopoverRight ? 'right-0' : 'left-0'
                                 }`}
                             >
@@ -1291,19 +1352,18 @@ export default function QaReporterHost({
                                     type="button"
                                     onClick={(e) => {
                                         e.stopPropagation();
+                                        setShowTargetsDrawer(false);
                                         setEditingTargetIdx(isEditing ? null : idx);
                                     }}
-                                    title="Click to add or edit comment on this element"
-                                    className="flex items-center gap-1 truncate cursor-pointer"
+                                    title="Click to annotate this element"
+                                    className="flex items-center gap-1.5 truncate cursor-pointer"
                                 >
-                                    <span>#{idx + 1}</span>
-                                    <span className="max-w-[160px] truncate font-sans font-normal text-emerald-50">
-                                        {item.note ? item.note : '+ comment'}
+                                    <span className="font-bold text-emerald-400">#{idx + 1}</span>
+                                    <span className="max-w-[160px] truncate font-sans text-zinc-200">
+                                        {item.note ? item.note.split('\n')[0] : 'Add comment'}
                                     </span>
                                     {item.screenshot_data_url && (
-                                        <span className="text-[9px] text-emerald-200" title="Component snapshot captured">
-                                            [img]
-                                        </span>
+                                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" title="Crop captured" />
                                     )}
                                 </button>
                                 <button
@@ -1313,12 +1373,13 @@ export default function QaReporterHost({
                                         if (item.uid) {
                                             pickedDomElementsRef.current.delete(item.uid);
                                             pinnedBoxDomRefs.current.delete(item.uid);
+                                            pinnedChildHistoryRef.current.delete(item.uid);
                                         }
                                         setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
                                         setEditingTargetIdx((prev) => (prev === idx ? null : prev !== null && prev > idx ? prev - 1 : prev));
                                     }}
                                     title="Remove target"
-                                    className="ml-0.5 text-emerald-100 hover:text-white cursor-pointer"
+                                    className="ml-0.5 text-zinc-400 hover:text-white cursor-pointer"
                                 >
                                     ×
                                 </button>
@@ -1328,12 +1389,47 @@ export default function QaReporterHost({
                                 <div
                                     data-qa-reporter-ignore="true"
                                     onClick={(e) => e.stopPropagation()}
-                                    className={`pointer-events-auto absolute flex w-64 items-center gap-1 border border-emerald-500 bg-slate-950/95 p-1 text-white shadow-lg ${
+                                    className={`pointer-events-auto absolute w-80 rounded-xl border border-white/15 bg-black/95 p-3 text-white shadow-2xl backdrop-blur-md space-y-2.5 ${
                                         alignPopoverRight ? 'right-0' : 'left-0'
-                                    } ${showPopoverAbove ? 'bottom-full mb-5' : 'top-full mt-1'}`}
+                                    } ${showPopoverAbove ? 'bottom-full mb-6' : 'top-full mt-1.5'}`}
                                 >
-                                    <input
-                                        type="text"
+                                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                                        <div className="flex items-center gap-1.5 min-w-0">
+                                            <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
+                                                #{idx + 1}
+                                            </span>
+                                            <span className="truncate font-mono text-zinc-300">
+                                                {item.react_components[0] ? `<${item.react_components[0]}>` : `<${item.tag}>`}
+                                            </span>
+                                        </div>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    if (item.uid) {
+                                                        pickedDomElementsRef.current.delete(item.uid);
+                                                        pinnedBoxDomRefs.current.delete(item.uid);
+                                                        pinnedChildHistoryRef.current.delete(item.uid);
+                                                    }
+                                                    setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
+                                                    setEditingTargetIdx(null);
+                                                }}
+                                                title="Delete annotation"
+                                                className="rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-rose-400 cursor-pointer"
+                                            >
+                                                <Trash2 className="h-3 w-3" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setEditingTargetIdx(null)}
+                                                className="rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                                            >
+                                                <X className="h-3 w-3" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <textarea
+                                        rows={3}
                                         autoFocus
                                         value={item.note || ''}
                                         onChange={(e) => {
@@ -1343,84 +1439,178 @@ export default function QaReporterHost({
                                             );
                                         }}
                                         onKeyDown={(e) => {
-                                            if (e.key === 'Enter') {
+                                            if (e.key === 'Enter' && !e.shiftKey) {
                                                 e.preventDefault();
                                                 setEditingTargetIdx(null);
                                             }
                                         }}
-                                        placeholder={`Comment on #${idx + 1} (Enter to save)`}
-                                        className="min-w-0 flex-1 border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white outline-none focus:border-emerald-400"
+                                        placeholder={`Add multi-line comment on #${idx + 1}...`}
+                                        className="w-full resize-y rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-2 text-xs leading-relaxed text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/70"
                                     />
-                                    <button
-                                        type="button"
-                                        onClick={() => setEditingTargetIdx(null)}
-                                        className="bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
-                                    >
-                                        Save
-                                    </button>
+                                    <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+                                        <span>Enter save · Shift+Enter newline</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setEditingTargetIdx(null)}
+                                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                                        >
+                                            <Check className="h-3 w-3" />
+                                            <span>Save</span>
+                                        </button>
+                                    </div>
                                 </div>
                             )}
                         </div>
                     );
                 })}
 
-            {/* Streamlined Bottom Annotation & Target Dock */}
+            {/* Pure-Black Minimal Single-Row Dock + Multi-Comment Drawer */}
             {isPicking && (
                 <div
                     data-qa-reporter-ignore="true"
                     style={{ zIndex: 2147483647 }}
-                    className="fixed bottom-5 left-1/2 -translate-x-1/2 flex flex-wrap items-center gap-2 rounded-2xl border border-blue-500/40 bg-slate-950/95 px-3.5 py-2 text-xs font-medium text-white shadow-2xl backdrop-blur"
+                    className="fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2"
                 >
-                    <Crosshair className="h-4 w-4 shrink-0 text-blue-400" />
-                    <span className="hidden md:inline text-slate-200">
-                        Click elements to pin &amp; annotate · <kbd className="rounded bg-white/10 px-1 py-0.5 text-[10px]">↑/↓</kbd> parent ·{' '}
-                        <kbd className="rounded bg-white/10 px-1 py-0.5 text-[10px]">F</kbd> freeze
-                    </span>
-                    {activeTargetLabel && (
-                        <span className="max-w-[160px] truncate rounded-md bg-blue-500/20 px-2 py-0.5 font-mono text-[10px] text-blue-200">
-                            {activeTargetLabel}
-                        </span>
+                    {showTargetsDrawer && pickedTargets.length > 0 && (
+                        <div className="w-[340px] max-w-[92vw] rounded-2xl border border-white/15 bg-black/95 p-3 text-xs text-white shadow-2xl backdrop-blur-md space-y-2">
+                            <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                                <span className="font-semibold text-zinc-100">
+                                    Pinned Annotations ({pickedTargets.length})
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowTargetsDrawer(false)}
+                                    className="rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
+                            <div className="max-h-64 space-y-2 overflow-y-auto pr-0.5">
+                                {pickedTargets.map((t, idx) => (
+                                    <div
+                                        key={t.uid || `${t.selector}-${idx}`}
+                                        className={`rounded-xl border p-2.5 space-y-1.5 transition-colors ${
+                                            editingTargetIdx === idx
+                                                ? 'border-emerald-500/70 bg-zinc-900'
+                                                : 'border-white/10 bg-zinc-950 hover:border-white/25'
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    const el = t.uid ? pickedDomElementsRef.current.get(t.uid) : null;
+                                                    if (el && document.contains(el)) {
+                                                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                                        window.setTimeout(syncPinnedOverlays, 260);
+                                                    }
+                                                    setEditingTargetIdx(idx);
+                                                    setShowTargetsDrawer(false);
+                                                }}
+                                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+                                            >
+                                                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
+                                                    #{idx + 1}
+                                                </span>
+                                                <span className="truncate font-mono text-[11px] text-zinc-200">
+                                                    {t.react_components[0] ? `<${t.react_components[0]}>` : t.selector}
+                                                </span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    if (t.uid) {
+                                                        pickedDomElementsRef.current.delete(t.uid);
+                                                        pinnedBoxDomRefs.current.delete(t.uid);
+                                                        pinnedChildHistoryRef.current.delete(t.uid);
+                                                    }
+                                                    setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
+                                                    if (editingTargetIdx === idx) {
+                                                        setEditingTargetIdx(null);
+                                                    }
+                                                }}
+                                                className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                                                title="Delete annotation"
+                                            >
+                                                <Trash2 className="h-3.5 w-3.5" />
+                                            </button>
+                                        </div>
+                                        {t.screenshot_data_url && (
+                                            <img
+                                                src={t.screenshot_data_url}
+                                                alt={`Pin #${idx + 1}`}
+                                                className="max-h-16 max-w-full rounded border border-white/10 bg-zinc-900 object-contain"
+                                            />
+                                        )}
+                                        <textarea
+                                            rows={2}
+                                            value={t.note || ''}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                setPickedTargets((prev) =>
+                                                    prev.map((item, i) => (i === idx ? { ...item, note: val } : item)),
+                                                );
+                                            }}
+                                            placeholder={`Comment on #${idx + 1}...`}
+                                            className="w-full resize-none rounded-lg border border-white/10 bg-zinc-900 px-2 py-1.5 text-[11px] leading-snug text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
+                                        />
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
                     )}
-                    <div className="flex items-center gap-1 border-l border-white/15 pl-2">
+
+                    <div className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/15 bg-black/95 px-3 py-1.5 text-xs font-medium text-white shadow-2xl backdrop-blur-md">
+                        <Crosshair className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
+                        <span className="hidden sm:inline text-[11px] text-zinc-300">Pick &amp; annotate</span>
+                        {activeTargetLabel && (
+                            <span className="max-w-[140px] truncate rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] text-zinc-200">
+                                {activeTargetLabel}
+                            </span>
+                        )}
+
+                        <div className="mx-0.5 h-3.5 w-px bg-white/15" />
+
                         {pickedTargets.length > 0 && (
                             <>
                                 <button
                                     type="button"
-                                    onClick={() => openReportModal()}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                                    onClick={() => setShowTargetsDrawer((prev) => !prev)}
+                                    title="View & edit all pinned element comments"
+                                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] cursor-pointer ${
+                                        showTargetsDrawer
+                                            ? 'bg-white text-black font-semibold'
+                                            : 'bg-white/10 text-zinc-100 hover:bg-white/20'
+                                    }`}
                                 >
-                                    <Check className="h-3 w-3" />
-                                    <span>Review &amp; Submit ({pickedTargets.length})</span>
+                                    <MessageSquare className="h-3 w-3" />
+                                    <span>Pins ({pickedTargets.length})</span>
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        setPickedTargets([]);
-                                        pickedDomElementsRef.current.clear();
-                                        pinnedBoxDomRefs.current.clear();
-                                        setEditingTargetIdx(null);
-                                    }}
-                                    title="Clear pinned targets"
-                                    className="rounded-lg bg-white/10 px-2 py-1 text-[11px] text-slate-300 hover:bg-white/20 cursor-pointer"
+                                    onClick={() => openReportModal()}
+                                    className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
                                 >
-                                    Clear
+                                    <Check className="h-3 w-3" />
+                                    <span>Done</span>
                                 </button>
                             </>
                         )}
+
                         <button
                             type="button"
                             onClick={stepTargetParent}
-                            title="Expand to parent component (ArrowUp / [)"
-                            className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[11px] hover:bg-white/20 cursor-pointer"
+                            title="Expand selection to parent element (ArrowUp / [)"
+                            className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-1 text-[11px] text-zinc-200 hover:bg-white/20 cursor-pointer"
                         >
                             <ArrowUp className="h-3 w-3" />
-                            <span>Parent</span>
+                            <span className="hidden md:inline">Parent</span>
                         </button>
                         <button
                             type="button"
                             onClick={stepTargetChild}
-                            title="Step back down to child (ArrowDown / ])"
-                            className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-[11px] hover:bg-white/20 cursor-pointer"
+                            title="Narrow back down to child element (ArrowDown / ])"
+                            className="inline-flex items-center justify-center rounded-full bg-white/10 p-1 text-[11px] text-zinc-200 hover:bg-white/20 cursor-pointer"
                         >
                             <ArrowDown className="h-3 w-3" />
                         </button>
@@ -1433,22 +1623,22 @@ export default function QaReporterHost({
                                     return next;
                                 })
                             }
-                            title="Freeze / Unfreeze target (F)"
-                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] cursor-pointer ${
-                                isFrozen ? 'bg-amber-500 text-slate-950 font-semibold' : 'bg-white/10 hover:bg-white/20'
+                            title="Freeze / Unfreeze hover target (F)"
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] cursor-pointer ${
+                                isFrozen ? 'bg-amber-500 text-black font-semibold' : 'bg-white/10 text-zinc-200 hover:bg-white/20'
                             }`}
                         >
                             {isFrozen ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-                            <span>{isFrozen ? 'Frozen' : 'Freeze'}</span>
+                            <span className="hidden sm:inline">{isFrozen ? 'Frozen' : 'Freeze'}</span>
                         </button>
                         {isFrozen && currentHoverElementRef.current && (
                             <button
                                 type="button"
                                 onClick={() => handleSelectHoveredTarget(currentHoverElementRef.current!, false)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold hover:bg-blue-500 cursor-pointer"
+                                className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-zinc-200 cursor-pointer"
                             >
                                 <Check className="h-3 w-3" />
-                                <span>Select</span>
+                                <span>Pin</span>
                             </button>
                         )}
                         <button
@@ -1456,9 +1646,11 @@ export default function QaReporterHost({
                             onClick={() => {
                                 setIsPicking(false);
                                 setIsFrozen(false);
+                                setShowTargetsDrawer(false);
                                 hidePickerOverlay();
                             }}
-                            className="rounded-lg bg-rose-500/20 px-2.5 py-1 text-[11px] text-rose-200 hover:bg-rose-500/35 cursor-pointer"
+                            title="Exit picker (Esc)"
+                            className="rounded-full bg-white/10 px-2 py-1 text-[11px] text-zinc-300 hover:bg-rose-500/30 hover:text-white cursor-pointer"
                         >
                             Esc
                         </button>
@@ -1528,12 +1720,12 @@ export default function QaReporterHost({
                     </div>
                 )}
 
-                <div className="flex items-center overflow-hidden rounded-full border border-slate-800 dark:border-slate-700 bg-slate-950 text-white shadow-xl">
+                <div className="flex items-center overflow-hidden rounded-full border border-white/15 bg-black text-white shadow-xl">
                     <button
                         type="button"
                         onClick={() => openReportModal()}
                         title="Report a Problem (Alt+Shift+Q)"
-                        className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+                        className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold hover:bg-zinc-900 transition-colors cursor-pointer"
                     >
                         <Bug className="h-3.5 w-3.5 text-rose-400" />
                         <span className="hidden sm:inline">Report Issue</span>
@@ -1863,8 +2055,8 @@ export default function QaReporterHost({
                                                             />
                                                         </div>
                                                     )}
-                                                    <input
-                                                        type="text"
+                                                    <textarea
+                                                        rows={2}
                                                         value={item.note || ''}
                                                         onChange={(e) => {
                                                             const val = e.target.value;
@@ -1872,8 +2064,8 @@ export default function QaReporterHost({
                                                                 prev.map((t, i) => (i === idx ? { ...t, note: val } : t)),
                                                             );
                                                         }}
-                                                        placeholder={`Optional note for target #${idx + 1}...`}
-                                                        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1 text-[11px]"
+                                                        placeholder={`Optional multi-line comment for target #${idx + 1}...`}
+                                                        className="w-full resize-y rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-[11px] leading-relaxed"
                                                     />
                                                 </div>
                                             ))}
