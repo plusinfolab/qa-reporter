@@ -51,6 +51,9 @@ interface NetworkCallRecord {
     error_excerpt?: string | null;
     source: string;
     timestamp: string;
+    tier?: 'critical' | 'api_error' | 'background' | null;
+    count?: number;
+    triggered_by?: string | null;
 }
 
 interface ConsoleErrorRecord {
@@ -58,6 +61,20 @@ interface ConsoleErrorRecord {
     message: string;
     timestamp: string;
     source?: string;
+    tier?: 'critical' | 'api_error' | 'background' | null;
+    count?: number;
+    triggered_by?: string | null;
+}
+
+interface MatchedComponentRecord {
+    file: string;
+    line: number;
+    ide_url?: string | null;
+    target_index?: number;
+    note?: string | null;
+    selector?: string | null;
+    matched_by: string;
+    snippet: string;
 }
 
 interface ElementContextRecord {
@@ -70,6 +87,9 @@ interface ElementContextRecord {
     bounds?: { x: number; y: number; width: number; height: number };
     react_components?: string[];
     debug_source?: { fileName?: string; lineNumber?: number; columnNumber?: number } | null;
+    note?: string;
+    targets?: Array<ElementContextRecord & { note?: string }>;
+    selected_errors?: string[];
 }
 
 interface QaIssueEventRecord {
@@ -1087,16 +1107,20 @@ export default function QaTriageConsole({
                                                         frontend_page_ide_url?: string | null;
                                                         frontend_layout?: string | null;
                                                         debug_source?: string | null;
-                                                        matched_component?: { file: string; line: number; ide_url?: string | null; matched_by: string; snippet: string } | null;
+                                                        matched_component?: MatchedComponentRecord | null;
+                                                        matched_components?: MatchedComponentRecord[];
                                                         backend_controller?: { file: string; start_line: number; end_line: number; ide_url?: string | null; action: string } | null;
                                                     };
                                                 } | null)?.source_context;
-                                                if (!srcCtx || (!srcCtx.frontend_page && !srcCtx.backend_controller && !srcCtx.matched_component)) {
+                                                const matchedComponents: MatchedComponentRecord[] = srcCtx?.matched_components && srcCtx.matched_components.length > 0
+                                                    ? srcCtx.matched_components
+                                                    : (srcCtx?.matched_component ? [srcCtx.matched_component] : []);
+                                                if (!srcCtx || (!srcCtx.frontend_page && !srcCtx.backend_controller && matchedComponents.length === 0)) {
                                                     return null;
                                                 }
                                                 const primaryCode = srcCtx.debug_source
-                                                    || (srcCtx.matched_component ? `${srcCtx.matched_component.file}:${srcCtx.matched_component.line}` : srcCtx.frontend_page);
-                                                const primaryIdeUrl = srcCtx.matched_component?.ide_url || srcCtx.frontend_page_ide_url || srcCtx.backend_controller?.ide_url || null;
+                                                    || (matchedComponents[0] ? `${matchedComponents[0].file}:${matchedComponents[0].line}` : srcCtx.frontend_page);
+                                                const primaryIdeUrl = matchedComponents[0]?.ide_url || srcCtx.frontend_page_ide_url || srcCtx.backend_controller?.ide_url || null;
                                                 return (
                                                     <div className="rounded-2xl border border-blue-500/25 bg-blue-50/50 p-4 shadow-sm dark:border-blue-500/20 dark:bg-blue-950/20 space-y-2">
                                                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1126,16 +1150,30 @@ export default function QaTriageConsole({
                                                             </div>
                                                         </div>
                                                         <div className="grid grid-cols-1 gap-2 text-xs font-mono sm:grid-cols-2">
-                                                            {srcCtx.matched_component && (
-                                                                <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
-                                                                    <div className="font-sans text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400">
-                                                                        Pinpointed Component
+                                                            {matchedComponents.map((matchItem, mIdx) => (
+                                                                <div key={`${matchItem.file}-${matchItem.line}-${mIdx}`} className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                                                                    <div className="flex items-center justify-between gap-2 font-sans text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400">
+                                                                        <span>
+                                                                            {matchedComponents.length > 1
+                                                                                ? `Target #${matchItem.target_index ?? mIdx + 1} Component`
+                                                                                : 'Pinpointed Component'}
+                                                                        </span>
+                                                                        {matchItem.ide_url && (
+                                                                            <a href={matchItem.ide_url} className="text-blue-600 hover:underline dark:text-blue-400">
+                                                                                Open
+                                                                            </a>
+                                                                        )}
                                                                     </div>
                                                                     <div className="mt-0.5 truncate font-semibold text-slate-900 dark:text-white">
-                                                                        {srcCtx.matched_component.file}:{srcCtx.matched_component.line}
+                                                                        {matchItem.file}:{matchItem.line}
                                                                     </div>
+                                                                    {matchItem.note && (
+                                                                        <div className="mt-0.5 truncate font-sans text-[11px] font-normal text-slate-600 dark:text-slate-400">
+                                                                            {matchItem.note}
+                                                                        </div>
+                                                                    )}
                                                                 </div>
-                                                            )}
+                                                            ))}
                                                             {srcCtx.frontend_page && (
                                                                 <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
                                                                     <div className="font-sans text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
@@ -1313,7 +1351,8 @@ export default function QaTriageConsole({
                                                         frontend_page?: string | null;
                                                         frontend_layout?: string | null;
                                                         debug_source?: string | null;
-                                                        matched_component?: { file: string; line: number; matched_by: string; snippet: string } | null;
+                                                        matched_component?: MatchedComponentRecord | null;
+                                                        matched_components?: MatchedComponentRecord[];
                                                         candidate_components?: string[];
                                                         backend_controller?: { file: string; start_line: number; end_line: number; action: string } | null;
                                                         form_requests?: string[];
@@ -1322,26 +1361,52 @@ export default function QaTriageConsole({
                                                 if (!srcCtx) {
                                                     return null;
                                                 }
+                                                const matchedComponents: MatchedComponentRecord[] = srcCtx.matched_components && srcCtx.matched_components.length > 0
+                                                    ? srcCtx.matched_components
+                                                    : (srcCtx.matched_component ? [srcCtx.matched_component] : []);
                                                 return (
                                                     <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926] space-y-4">
                                                         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                                                             Resolved Editor Source Paths
                                                         </h3>
-                                                        {srcCtx.matched_component && (
-                                                            <div className="space-y-2">
+                                                        {matchedComponents.map((matchItem, idx) => (
+                                                            <div key={`${matchItem.file}-${matchItem.line}-${idx}`} className="space-y-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3">
                                                                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                                                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                                                        {srcCtx.matched_component.file}:{srcCtx.matched_component.line}
-                                                                    </span>
-                                                                    <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                                                                        Matched via {srcCtx.matched_component.matched_by}
-                                                                    </span>
+                                                                    <div className="flex flex-wrap items-center gap-2">
+                                                                        {matchedComponents.length > 1 && (
+                                                                            <span className="rounded-md bg-emerald-600 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                                                                                #{matchItem.target_index ?? idx + 1}
+                                                                            </span>
+                                                                        )}
+                                                                        <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                                                            {matchItem.file}:{matchItem.line}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="flex items-center gap-2">
+                                                                        <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                                                                            Matched via {matchItem.matched_by}
+                                                                        </span>
+                                                                        {matchItem.ide_url && (
+                                                                            <a
+                                                                                href={matchItem.ide_url}
+                                                                                className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-blue-500"
+                                                                            >
+                                                                                <ExternalLink className="h-3 w-3" />
+                                                                                <span>Open</span>
+                                                                            </a>
+                                                                        )}
+                                                                    </div>
                                                                 </div>
+                                                                {matchItem.note && (
+                                                                    <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                                                                        Note: {matchItem.note}
+                                                                    </div>
+                                                                )}
                                                                 <pre className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950 p-3.5 font-mono text-[11px] text-slate-100">
-                                                                    {srcCtx.matched_component.snippet}
+                                                                    {matchItem.snippet}
                                                                 </pre>
                                                             </div>
-                                                        )}
+                                                        ))}
                                                         {srcCtx.candidate_components && srcCtx.candidate_components.length > 0 && (
                                                             <div>
                                                                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -1372,53 +1437,132 @@ export default function QaTriageConsole({
                                                 </p>
                                             ) : (
                                                 <>
-                                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                                        <div className="flex flex-wrap items-center gap-2">
-                                                            <span className="rounded-lg bg-blue-500/10 px-2.5 py-1 font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
-                                                                &lt;{selectedReport.element_context.tag}&gt;
-                                                            </span>
-                                                            {selectedReport.element_context.bounds && (
-                                                                <span className="rounded-lg bg-slate-100 px-2 py-1 font-mono text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                                                                    {selectedReport.element_context.bounds.width}×
-                                                                    {selectedReport.element_context.bounds.height} at (
-                                                                    {selectedReport.element_context.bounds.x},{' '}
-                                                                    {selectedReport.element_context.bounds.y})
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                        {selectedReport.element_context.selector && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => copyText('selector', selectedReport.element_context!.selector!)}
-                                                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer"
-                                                            >
-                                                                {copiedKey === 'selector' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                                                                <span>Copy Selector</span>
-                                                            </button>
-                                                        )}
-                                                    </div>
-
-                                                    {selectedReport.element_context.react_components &&
-                                                        selectedReport.element_context.react_components.length > 0 && (
-                                                            <div>
-                                                                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                                                    React Fiber Component Hierarchy
-                                                                </div>
-                                                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                                                    {selectedReport.element_context.react_components.map((comp, idx) => (
-                                                                        <React.Fragment key={`${comp}-${idx}`}>
-                                                                            <span className="rounded-lg border border-blue-500/30 bg-blue-500/10 px-2 py-1 font-mono text-xs font-semibold text-blue-600 dark:text-blue-300">
-                                                                                &lt;{comp}&gt;
-                                                                            </span>
-                                                                            {idx <
-                                                                                selectedReport.element_context!.react_components!.length - 1 && (
-                                                                                <span className="text-slate-400">←</span>
-                                                                            )}
-                                                                        </React.Fragment>
-                                                                    ))}
-                                                                </div>
+                                                    {selectedReport.element_context.selected_errors && selectedReport.element_context.selected_errors.length > 0 && (
+                                                        <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 p-3 space-y-1.5">
+                                                            <div className="text-[11px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300">
+                                                                Reporter-Attached Errors ({selectedReport.element_context.selected_errors.length})
                                                             </div>
-                                                        )}
+                                                            <ul className="space-y-1 font-mono text-xs text-rose-800 dark:text-rose-200">
+                                                                {selectedReport.element_context.selected_errors.map((errLine, errIdx) => (
+                                                                    <li key={`${errLine}-${errIdx}`} className="break-all">• {errLine}</li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
+
+                                                    {selectedReport.element_context.targets && selectedReport.element_context.targets.length > 0 ? (
+                                                        <div className="space-y-3">
+                                                            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                                Picked Elements ({selectedReport.element_context.targets.length})
+                                                            </div>
+                                                            <div className="space-y-2.5">
+                                                                {selectedReport.element_context.targets.map((targetItem, tIdx) => (
+                                                                    <div
+                                                                        key={`${targetItem.selector ?? 'target'}-${tIdx}`}
+                                                                        className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-900/60 space-y-2"
+                                                                    >
+                                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                            <div className="flex flex-wrap items-center gap-2">
+                                                                                <span className="rounded-md bg-emerald-600 px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                                                                                    #{tIdx + 1}
+                                                                                </span>
+                                                                                <span className="rounded-lg bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                                                                                    &lt;{targetItem.tag ?? 'element'}&gt;
+                                                                                </span>
+                                                                                {targetItem.bounds && (
+                                                                                    <span className="rounded-lg bg-slate-200/70 px-2 py-0.5 font-mono text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                                                                        {targetItem.bounds.width}×{targetItem.bounds.height}
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+                                                                            {targetItem.selector && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => copyText(`selector-${tIdx}`, targetItem.selector!)}
+                                                                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:hover:bg-slate-800 cursor-pointer"
+                                                                                >
+                                                                                    {copiedKey === `selector-${tIdx}` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                                                                    <span>Copy Selector</span>
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
+                                                                        {targetItem.note && (
+                                                                            <div className="rounded-lg border border-blue-500/20 bg-blue-500/10 px-2.5 py-1.5 text-xs font-medium text-blue-800 dark:text-blue-200">
+                                                                                Note: {targetItem.note}
+                                                                            </div>
+                                                                        )}
+                                                                        {targetItem.selector && (
+                                                                            <div className="break-all font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                                                                                {targetItem.selector}
+                                                                            </div>
+                                                                        )}
+                                                                        {targetItem.react_components && targetItem.react_components.length > 0 && (
+                                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                                {targetItem.react_components.map((comp, cIdx) => (
+                                                                                    <span
+                                                                                        key={`${comp}-${cIdx}`}
+                                                                                        className="rounded-md border border-blue-500/25 bg-blue-500/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-300"
+                                                                                    >
+                                                                                        &lt;{comp}&gt;
+                                                                                    </span>
+                                                                                ))}
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    ) : (
+                                                        <>
+                                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                <div className="flex flex-wrap items-center gap-2">
+                                                                    <span className="rounded-lg bg-blue-500/10 px-2.5 py-1 font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                                                                        &lt;{selectedReport.element_context.tag}&gt;
+                                                                    </span>
+                                                                    {selectedReport.element_context.bounds && (
+                                                                        <span className="rounded-lg bg-slate-100 px-2 py-1 font-mono text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                                                            {selectedReport.element_context.bounds.width}×
+                                                                            {selectedReport.element_context.bounds.height} at (
+                                                                            {selectedReport.element_context.bounds.x},{' '}
+                                                                            {selectedReport.element_context.bounds.y})
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                {selectedReport.element_context.selector && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => copyText('selector', selectedReport.element_context!.selector!)}
+                                                                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer"
+                                                                    >
+                                                                        {copiedKey === 'selector' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                                                        <span>Copy Selector</span>
+                                                                    </button>
+                                                                )}
+                                                            </div>
+
+                                                            {selectedReport.element_context.react_components &&
+                                                                selectedReport.element_context.react_components.length > 0 && (
+                                                                    <div>
+                                                                        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                                            React Fiber Component Hierarchy
+                                                                        </div>
+                                                                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                                                            {selectedReport.element_context.react_components.map((comp, idx) => (
+                                                                                <React.Fragment key={`${comp}-${idx}`}>
+                                                                                    <span className="rounded-lg border border-blue-500/30 bg-blue-500/10 px-2 py-1 font-mono text-xs font-semibold text-blue-600 dark:text-blue-300">
+                                                                                        &lt;{comp}&gt;
+                                                                                    </span>
+                                                                                    {idx <
+                                                                                        selectedReport.element_context!.react_components!.length - 1 && (
+                                                                                        <span className="text-slate-400">←</span>
+                                                                                    )}
+                                                                                </React.Fragment>
+                                                                            ))}
+                                                                        </div>
+                                                                    </div>
+                                                                )}
+                                                        </>
+                                                    )}
 
                                                     <div>
                                                         <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -1461,19 +1605,40 @@ export default function QaTriageConsole({
                                                                 {networkCalls.map((call, idx) => (
                                                                     <tr key={`${call.url}-${idx}`} className="align-top">
                                                                         <td className="py-2 pr-3">
-                                                                            <span
-                                                                                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                                                                                    !call.ok || (call.status ?? 0) >= 400
-                                                                                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                                                                                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                                                                }`}
-                                                                            >
-                                                                                {call.status ?? 'ERR'}
-                                                                            </span>
+                                                                            <div className="flex flex-wrap items-center gap-1">
+                                                                                <span
+                                                                                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                                                                        !call.ok || (call.status ?? 0) >= 400
+                                                                                            ? call.tier === 'background'
+                                                                                                ? 'bg-slate-500/15 text-slate-600 dark:text-slate-400'
+                                                                                                : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                                                                            : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                                                                    }`}
+                                                                                >
+                                                                                    {call.status ?? 'ERR'}
+                                                                                </span>
+                                                                                {(call.count ?? 1) > 1 && (
+                                                                                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                                                                                        ×{call.count}
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
                                                                         </td>
                                                                         <td className="py-2 pr-3 font-bold">{call.method}</td>
                                                                         <td className="py-2 pr-3 max-w-md break-all">
-                                                                            <div>{call.url}</div>
+                                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                                <span>{call.url}</span>
+                                                                                {call.tier === 'background' && (
+                                                                                    <span className="rounded bg-slate-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-slate-600 dark:text-slate-400">
+                                                                                        background
+                                                                                    </span>
+                                                                                )}
+                                                                                {call.triggered_by && (
+                                                                                    <span className="rounded bg-blue-500/10 px-1.5 py-0.5 font-sans text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                                                                        after: {call.triggered_by}
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
                                                                             {call.error_excerpt && (
                                                                                 <div className="mt-1 rounded bg-rose-500/10 p-1.5 text-[10px] text-rose-600 dark:text-rose-400">
                                                                                     {call.error_excerpt}

@@ -28,15 +28,21 @@ class SourceLocationResolver
     ): array {
         $result = [
             'frontend_page' => null,
+            'frontend_page_ide_url' => null,
             'frontend_layout' => null,
             'matched_component' => null,
+            'matched_components' => [],
             'candidate_components' => [],
             'backend_controller' => null,
             'form_requests' => [],
             'debug_source' => null,
         ];
 
-        $debugSource = $elementContext['debug_source'] ?? null;
+        $rawTargets = is_array($elementContext['targets'] ?? null) && $elementContext['targets'] !== []
+            ? $elementContext['targets']
+            : ($elementContext !== [] ? [$elementContext] : []);
+
+        $debugSource = $elementContext['debug_source'] ?? ($rawTargets[0]['debug_source'] ?? null);
         if (is_array($debugSource) && ! empty($debugSource['fileName'])) {
             $result['debug_source'] = $this->normalizeEditorPath((string) $debugSource['fileName'])
                 .(isset($debugSource['lineNumber']) ? ':'.$debugSource['lineNumber'] : '');
@@ -51,14 +57,25 @@ class SourceLocationResolver
             if ($pageFile !== null) {
                 $imports = $this->extractFrontendImports($pageFile);
                 $result['candidate_components'] = array_slice($imports, 0, 12);
-                $matched = $this->pinpointComponentMatch(
-                    array_merge([$pageFile], $imports),
-                    $elementContext,
-                );
-                if ($matched !== null) {
-                    $matched['ide_url'] = QaIssueReport::ideLink($matched['file'], $matched['line']);
+                $allFiles = array_merge([$pageFile], $imports);
+
+                $matchedList = [];
+                foreach ($rawTargets as $idx => $targetItem) {
+                    if (! is_array($targetItem)) {
+                        continue;
+                    }
+                    $matched = $this->pinpointComponentMatch($allFiles, $targetItem);
+                    if ($matched !== null) {
+                        $matched['ide_url'] = QaIssueReport::ideLink($matched['file'], $matched['line']);
+                        $matched['target_index'] = $idx + 1;
+                        $matched['note'] = $targetItem['note'] ?? null;
+                        $matched['selector'] = $targetItem['selector'] ?? null;
+                        $matchedList[] = $matched;
+                    }
                 }
-                $result['matched_component'] = $matched;
+
+                $result['matched_components'] = $matchedList;
+                $result['matched_component'] = $matchedList[0] ?? null;
             }
         }
 

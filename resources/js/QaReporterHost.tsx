@@ -37,6 +37,7 @@ import {
     getCapturedBreadcrumbs,
     getCapturedConsoleErrors,
     getCapturedNetworkCalls,
+    getFailedNetworkCalls,
     getLastRequestId,
     subscribeCrashSignals,
     type CrashSignal,
@@ -102,21 +103,22 @@ function guessEditorFileFromComponent(component?: string): string | null {
     return `resources/js/pages/${component}.tsx`;
 }
 
+type PickedTargetItem = PickedElementContext & { note?: string };
+
 function buildQuickAgentPrompt(params: {
     reference: string;
     title: string;
     description: string;
     severity: string;
-    category: string;
     url: string;
     component?: string;
-    element: PickedElementContext | null;
+    targets: PickedTargetItem[];
+    selectedErrors: string[];
 }): string {
     const editorFile = guessEditorFileFromComponent(params.component);
     const lines = [
         `# ${params.reference}: ${params.title}`,
-        `- Severity: ${params.severity} | Category: ${params.category}`,
-        `- URL: ${params.url}`,
+        `- Severity: ${params.severity} | URL: ${params.url}`,
     ];
     if (editorFile) {
         lines.push(`- Editor Page File: ${editorFile}`);
@@ -124,18 +126,26 @@ function buildQuickAgentPrompt(params: {
     if (params.description.trim()) {
         lines.push('', '## Description', params.description.trim());
     }
-    if (params.element) {
-        lines.push('', '## Selected Target', '```text', formatReactGrabSnippet(params.element), '```');
+    if (params.targets.length > 0) {
+        lines.push('', `## Selected Targets (${params.targets.length})`);
+        params.targets.forEach((t, idx) => {
+            lines.push(`### Target #${idx + 1}${t.note ? ` — ${t.note}` : ''}`);
+            lines.push('```text', formatReactGrabSnippet(t), '```');
+        });
     }
-    const failedCalls = getCapturedNetworkCalls().filter((c) => !c.ok || (c.status ?? 0) >= 400);
-    if (failedCalls.length > 0) {
-        lines.push('', '## Failed Network Calls', '```json', JSON.stringify(failedCalls, null, 2), '```');
+    if (params.selectedErrors.length > 0) {
+        lines.push('', '## Attached Errors');
+        params.selectedErrors.forEach((errLine) => lines.push(`- ${errLine}`));
     }
-    const consoleErrors = getCapturedConsoleErrors();
-    if (consoleErrors.length > 0) {
-        lines.push('', '## Console Errors', '```json', JSON.stringify(consoleErrors.slice(-10), null, 2), '```');
+    const actionableCalls = getFailedNetworkCalls(false);
+    if (actionableCalls.length > 0) {
+        lines.push('', '## Failed API Calls', '```json', JSON.stringify(actionableCalls.slice(-8), null, 2), '```');
     }
-    lines.push('', `> Run \`php artisan qa:show ${params.reference}\` or inspect via QA Reporter MCP for exact controller lines, logs & screenshot.`);
+    const actionableErrors = getCapturedConsoleErrors(false);
+    if (actionableErrors.length > 0) {
+        lines.push('', '## Console Errors', '```json', JSON.stringify(actionableErrors.slice(-6), null, 2), '```');
+    }
+    lines.push('', `> Run \`php artisan qa:show ${params.reference}\` or inspect via QA Reporter MCP for exact file lines & backend trace.`);
     return lines.join('\n');
 }
 
@@ -228,10 +238,12 @@ export default function QaReporterHost({
     const [title, setTitle] = useState('');
     const [description, setDescription] = useState('');
     const [severity, setSeverity] = useState<'critical' | 'high' | 'medium' | 'low'>('medium');
-    const [category, setCategory] = useState<'bug' | 'ui' | 'api' | 'performance' | 'copy' | 'security' | 'other'>('bug');
     const [guestName, setGuestName] = useState(() => (typeof window !== 'undefined' ? getStoredGuestIdentity().name : ''));
     const [guestEmail, setGuestEmail] = useState(() => (typeof window !== 'undefined' ? getStoredGuestIdentity().email : ''));
-    const [pickedElement, setPickedElement] = useState<PickedElementContext | null>(null);
+    const [pickedTargets, setPickedTargets] = useState<PickedTargetItem[]>([]);
+    const [multiPickMode, setMultiPickMode] = useState(false);
+    const [selectedErrorItems, setSelectedErrorItems] = useState<string[]>([]);
+    const [showBackgroundErrors, setShowBackgroundErrors] = useState(false);
     const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
     const [rawScreenshotUrl, setRawScreenshotUrl] = useState<string | null>(null);
 
@@ -471,7 +483,7 @@ export default function QaReporterHost({
      * NEVER hangs or feels frozen when clicking "Report Issue".
      */
     const openReportModal = useCallback(
-        (elementOverride?: PickedElementContext | null) => {
+        (targetsOverride?: PickedTargetItem[]) => {
             setMenuOpen(false);
             setIsPicking(false);
             setIsFrozen(false);
@@ -480,8 +492,8 @@ export default function QaReporterHost({
             setErrorMsg(null);
             setStudioOpen(false);
             setAnnotationHistory([]);
-            if (elementOverride !== undefined) {
-                setPickedElement(elementOverride);
+            if (targetsOverride !== undefined) {
+                setPickedTargets(targetsOverride);
             }
 
             setIsOpen(true);
@@ -533,20 +545,33 @@ export default function QaReporterHost({
     const handleSelectHoveredTarget = useCallback(
         (target: Element, copyOnly: boolean) => {
             const info = inspectDomElement(target);
-            setIsPicking(false);
-            setIsFrozen(false);
-            hidePickerOverlay();
 
             if (copyOnly) {
+                setIsPicking(false);
+                setIsFrozen(false);
+                hidePickerOverlay();
                 const snippet = formatReactGrabSnippet(info);
                 void navigator.clipboard?.writeText(snippet);
                 showNotice('Copied React/DOM target context to clipboard.');
                 return;
             }
 
-            openReportModal(info);
+            if (multiPickMode) {
+                setPickedTargets((prev) => {
+                    const next = [...prev, info];
+                    showNotice(`Added target #${next.length} (${info.react_components[0] || info.tag}). Click more or press Done.`);
+                    return next;
+                });
+                return;
+            }
+
+            setPickedTargets((prev) => {
+                const combined = prev.length > 0 ? [...prev, info] : [info];
+                openReportModal(combined);
+                return combined;
+            });
         },
-        [hidePickerOverlay, openReportModal, showNotice],
+        [hidePickerOverlay, multiPickMode, openReportModal, showNotice],
     );
 
     useEffect(() => {
@@ -962,11 +987,20 @@ export default function QaReporterHost({
 
         setSubmitting(true);
         try {
+            const elementPayload =
+                pickedTargets.length > 0 || selectedErrorItems.length > 0
+                    ? {
+                          ...(pickedTargets[0] ?? {}),
+                          targets: pickedTargets,
+                          selected_errors: selectedErrorItems,
+                      }
+                    : null;
+
             const payload = {
                 title: title.trim(),
                 description: description.trim() || null,
                 severity,
-                category,
+                category: 'bug',
                 page_url: window.location.href,
                 route_name: currentRouteName || null,
                 inertia_component: currentComponent || null,
@@ -974,9 +1008,9 @@ export default function QaReporterHost({
                 reporter_name: config.reporter ? undefined : guestName.trim() || null,
                 reporter_email: config.reporter ? undefined : guestEmail.trim() || null,
                 device_context: collectDeviceContext(),
-                element_context: pickedElement,
+                element_context: elementPayload,
                 page_state: collectRedactedPageState(currentComponent, pageProps),
-                console_errors: getCapturedConsoleErrors(),
+                console_errors: getCapturedConsoleErrors(true),
                 network_calls: getCapturedNetworkCalls(),
                 screenshot_data_url: screenshotUrl,
                 video_data_url: videoDataUrl,
@@ -1003,16 +1037,18 @@ export default function QaReporterHost({
                 title: title.trim(),
                 description: description.trim(),
                 severity,
-                category,
                 url: window.location.href,
                 component: currentComponent,
-                element: pickedElement,
+                targets: pickedTargets,
+                selectedErrors: selectedErrorItems,
             });
 
             setSubmittedReceipt({ id, reference, prompt });
             setTitle('');
             setDescription('');
-            setPickedElement(null);
+            setPickedTargets([]);
+            setSelectedErrorItems([]);
+            setMultiPickMode(false);
             setVideoDataUrl(null);
             setStudioOpen(false);
             setAnnotationHistory([]);
@@ -1028,23 +1064,30 @@ export default function QaReporterHost({
     };
 
     const recentNetwork = getCapturedNetworkCalls();
-    const recentErrors = getCapturedConsoleErrors();
-    const failedCalls = recentNetwork.filter((c) => !c.ok || (c.status ?? 0) >= 400);
-    const failedCount = failedCalls.length;
+    const recentErrors = getCapturedConsoleErrors(true);
+    const actionableCalls = getFailedNetworkCalls(false);
+    const backgroundCalls = recentNetwork.filter((c) => c.tier === 'background');
+    const actionableConsole = getCapturedConsoleErrors(false);
+    const failedCount = actionableCalls.length + actionableConsole.length;
+    const backgroundCount = backgroundCalls.length + recentErrors.filter((e) => e.tier === 'background').length;
     const guessedFile = guessEditorFileFromComponent(currentComponent);
 
+    const toggleErrorSelection = (errorKey: string) => {
+        setSelectedErrorItems((prev) =>
+            prev.includes(errorKey) ? prev.filter((item) => item !== errorKey) : [...prev, errorKey],
+        );
+    };
+
     const prefillFromFailure = () => {
-        const lastFailed = failedCalls[failedCalls.length - 1];
-        const lastErr = recentErrors[recentErrors.length - 1];
+        const lastFailed = actionableCalls[actionableCalls.length - 1] || backgroundCalls[backgroundCalls.length - 1];
+        const lastErr = actionableConsole[actionableConsole.length - 1] || recentErrors[recentErrors.length - 1];
         if (lastFailed) {
-            setCategory('api');
             setSeverity((lastFailed.status ?? 0) >= 500 ? 'critical' : 'high');
             setTitle(`${lastFailed.method} ${lastFailed.url} returned HTTP ${lastFailed.status ?? 'ERR'}`);
             if (lastFailed.error_excerpt) {
                 setDescription(`API failure captured automatically:\n${lastFailed.error_excerpt}`);
             }
         } else if (lastErr) {
-            setCategory('bug');
             setSeverity('high');
             setTitle(`Console error on ${currentComponent || window.location.pathname}`);
             setDescription(lastErr.message);
@@ -1088,6 +1131,27 @@ export default function QaReporterHost({
                 <span ref={badgeDimRef} className="shrink-0 rounded bg-white/10 px-1.5 py-0.2 text-[10px] text-slate-300" />
             </div>
 
+            {/* Numbered Pins for Queued Multi-Targets */}
+            {isPicking &&
+                pickedTargets.map((item, idx) => (
+                    <div
+                        key={`${item.selector}-${idx}`}
+                        data-qa-reporter-ignore="true"
+                        style={{
+                            left: Math.max(8, item.bounds.x),
+                            top: Math.max(8, item.bounds.y),
+                            width: Math.max(12, item.bounds.width),
+                            height: Math.max(12, item.bounds.height),
+                            zIndex: 2147483643,
+                        }}
+                        className="pointer-events-none fixed rounded-md border-2 border-emerald-500 bg-emerald-500/10"
+                    >
+                        <span className="absolute -left-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 font-mono text-[10px] font-bold text-white shadow">
+                            {idx + 1}
+                        </span>
+                    </div>
+                ))}
+
             {/* Interactive Picker Control Dock */}
             {isPicking && (
                 <div
@@ -1098,15 +1162,34 @@ export default function QaReporterHost({
                     <Crosshair className="h-4 w-4 shrink-0 text-blue-400 animate-pulse" />
                     <span className="hidden md:inline text-slate-200">
                         Click target · <kbd className="rounded bg-white/10 px-1 py-0.5 text-[10px]">↑/↓</kbd> parent ·{' '}
-                        <kbd className="rounded bg-white/10 px-1 py-0.5 text-[10px]">F</kbd> freeze ·{' '}
-                        <kbd className="rounded bg-white/10 px-1 py-0.5 text-[10px]">Shift+Click</kbd> copy
+                        <kbd className="rounded bg-white/10 px-1 py-0.5 text-[10px]">F</kbd> freeze
                     </span>
                     {activeTargetLabel && (
-                        <span className="max-w-[180px] truncate rounded-md bg-blue-500/20 px-2 py-0.5 font-mono text-[10px] text-blue-200">
+                        <span className="max-w-[160px] truncate rounded-md bg-blue-500/20 px-2 py-0.5 font-mono text-[10px] text-blue-200">
                             {activeTargetLabel}
                         </span>
                     )}
                     <div className="flex items-center gap-1 border-l border-white/15 pl-2">
+                        <button
+                            type="button"
+                            onClick={() => setMultiPickMode((prev) => !prev)}
+                            title="Queue multiple targets before opening modal"
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] cursor-pointer ${
+                                multiPickMode ? 'bg-emerald-600 text-white font-semibold' : 'bg-white/10 hover:bg-white/20'
+                            }`}
+                        >
+                            <span>Multi {multiPickMode ? 'ON' : 'OFF'}</span>
+                        </button>
+                        {pickedTargets.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => openReportModal()}
+                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold hover:bg-blue-500 cursor-pointer"
+                            >
+                                <Check className="h-3 w-3" />
+                                <span>Done ({pickedTargets.length})</span>
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={stepTargetParent}
@@ -1367,35 +1450,87 @@ export default function QaReporterHost({
                                     </div>
                                 )}
 
-                                {(failedCount > 0 || recentErrors.length > 0) && !title.trim() && (
-                                    <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2">
-                                        <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                                            Detected {failedCount} failed API call(s) & {recentErrors.length} console error(s).
-                                        </span>
-                                        <button
-                                            type="button"
-                                            onClick={prefillFromFailure}
-                                            className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:opacity-90 cursor-pointer"
-                                        >
-                                            Auto-fill Details
-                                        </button>
+                                {(failedCount > 0 || backgroundCount > 0) && (
+                                    <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                                                {failedCount > 0
+                                                    ? `${failedCount} Error(s) captured on this page`
+                                                    : 'No blocking errors'}
+                                                {backgroundCount > 0 ? ` · ${backgroundCount} background fail(s)` : ''}
+                                            </span>
+                                            <div className="flex items-center gap-1.5">
+                                                {backgroundCount > 0 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowBackgroundErrors((p) => !p)}
+                                                        className="rounded-lg border border-amber-500/30 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+                                                    >
+                                                        {showBackgroundErrors ? 'Hide Background' : 'Show Background'}
+                                                    </button>
+                                                )}
+                                                {!title.trim() && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={prefillFromFailure}
+                                                        className="rounded-lg bg-amber-500 px-2.5 py-0.5 text-[10px] font-semibold text-slate-950 hover:opacity-90 cursor-pointer"
+                                                    >
+                                                        Auto-fill
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {[
+                                                ...actionableCalls.map(
+                                                    (c) =>
+                                                        `${c.method} ${c.url} (${c.status ?? 'ERR'})${(c.count ?? 1) > 1 ? ` ×${c.count}` : ''}`,
+                                                ),
+                                                ...actionableConsole.map(
+                                                    (e) => `Console ${e.level}: ${e.message.slice(0, 70)}${(e.count ?? 1) > 1 ? ` ×${e.count}` : ''}`,
+                                                ),
+                                                ...(showBackgroundErrors
+                                                    ? backgroundCalls.map(
+                                                          (c) =>
+                                                              `[BG] ${c.method} ${c.url} (${c.status ?? 'ERR'})${(c.count ?? 1) > 1 ? ` ×${c.count}` : ''}`,
+                                                      )
+                                                    : []),
+                                            ].map((errLabel) => {
+                                                const checked = selectedErrorItems.includes(errLabel);
+                                                return (
+                                                    <button
+                                                        key={errLabel}
+                                                        type="button"
+                                                        onClick={() => toggleErrorSelection(errLabel)}
+                                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] cursor-pointer ${
+                                                            checked
+                                                                ? 'border-rose-500 bg-rose-500 text-white font-semibold'
+                                                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                                                        }`}
+                                                    >
+                                                        <span>{checked ? '✓' : '+'}</span>
+                                                        <span className="max-w-[260px] truncate">{errLabel}</span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
                                     </div>
                                 )}
 
-                                <div className="space-y-1.5">
-                                    <label className="font-semibold">Issue Summary *</label>
-                                    <input
-                                        type="text"
-                                        required
-                                        autoFocus
-                                        value={title}
-                                        onChange={(e) => setTitle(e.target.value)}
-                                        placeholder="e.g. Export CSV button returns 500 on filtered dates"
-                                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500/30"
-                                    />
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                    <div className="space-y-1.5 sm:col-span-2">
+                                        <label className="font-semibold">Issue Summary *</label>
+                                        <input
+                                            type="text"
+                                            required
+                                            autoFocus
+                                            value={title}
+                                            onChange={(e) => setTitle(e.target.value)}
+                                            placeholder="e.g. Export button fails & header card wraps on mobile"
+                                            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500/30"
+                                        />
+                                    </div>
                                     <div className="space-y-1.5">
                                         <label className="font-semibold">Severity</label>
                                         <select
@@ -1403,26 +1538,10 @@ export default function QaReporterHost({
                                             onChange={(e) => setSeverity(e.target.value as typeof severity)}
                                             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
                                         >
-                                            <option value="critical">Critical (Blocker / 500)</option>
+                                            <option value="critical">Critical (Blocker)</option>
                                             <option value="high">High (Broken flow)</option>
-                                            <option value="medium">Medium (UX / Minor bug)</option>
-                                            <option value="low">Low (Copy / Cosmetic)</option>
-                                        </select>
-                                    </div>
-                                    <div className="space-y-1.5">
-                                        <label className="font-semibold">Category</label>
-                                        <select
-                                            value={category}
-                                            onChange={(e) => setCategory(e.target.value as typeof category)}
-                                            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
-                                        >
-                                            <option value="bug">Functional Bug</option>
-                                            <option value="ui">UI / Layout / Dark Mode</option>
-                                            <option value="api">API / Backend Error</option>
-                                            <option value="performance">Slow / Performance</option>
-                                            <option value="copy">Copy / Label</option>
-                                            <option value="security">Access / Permission</option>
-                                            <option value="other">Other</option>
+                                            <option value="medium">Medium</option>
+                                            <option value="low">Low (Polish)</option>
                                         </select>
                                     </div>
                                 </div>
@@ -1463,12 +1582,12 @@ export default function QaReporterHost({
                                     />
                                 </div>
 
-                                {/* Auto-Attached Code Files + Optional Pick Target */}
-                                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-3.5 space-y-2">
-                                    <div className="flex items-center justify-between gap-2">
+                                {/* Auto-Attached Code Files + Multi-Target Selector */}
+                                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-3.5 space-y-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
                                         <span className="inline-flex items-center gap-1.5 font-semibold">
                                             <FileCode2 className="h-3.5 w-3.5 text-blue-500" />
-                                            <span>Editor Code Context</span>
+                                            <span>Editor Code & Selected Targets ({pickedTargets.length})</span>
                                         </span>
                                         <div className="flex items-center gap-2">
                                             <button
@@ -1476,18 +1595,20 @@ export default function QaReporterHost({
                                                 onClick={() => {
                                                     setIsOpen(false);
                                                     setIsFrozen(false);
+                                                    setMultiPickMode(pickedTargets.length > 0);
                                                     setIsPicking(true);
                                                 }}
                                                 className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 font-semibold hover:bg-slate-100 cursor-pointer"
                                             >
                                                 <Crosshair className="h-3 w-3 text-blue-500" />
-                                                <span>{pickedElement ? 'Re-pick Target' : 'Pick Target'}</span>
+                                                <span>{pickedTargets.length > 0 ? '+ Add Another Target' : 'Pick Target(s)'}</span>
                                             </button>
-                                            {pickedElement && (
+                                            {pickedTargets.length > 0 && (
                                                 <button
                                                     type="button"
-                                                    onClick={() => setPickedElement(null)}
+                                                    onClick={() => setPickedTargets([])}
                                                     className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                                                    title="Clear all targets"
                                                 >
                                                     <Trash2 className="h-3.5 w-3.5" />
                                                 </button>
@@ -1496,13 +1617,46 @@ export default function QaReporterHost({
                                     </div>
                                     {guessedFile && (
                                         <div className="rounded-lg border border-blue-500/20 bg-blue-500/5 px-2.5 py-1.5 font-mono text-[11px] text-blue-700 dark:text-blue-300">
-                                            Page: {guessedFile} (+ exact controller & matched component auto-resolved on submit)
+                                            Page: {guessedFile}
                                         </div>
                                     )}
-                                    {pickedElement && (
-                                        <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                                            {formatReactGrabSnippet(pickedElement)}
-                                        </pre>
+                                    {pickedTargets.length > 0 && (
+                                        <div className="space-y-2">
+                                            {pickedTargets.map((item, idx) => (
+                                                <div
+                                                    key={`${item.selector}-${idx}`}
+                                                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-1.5"
+                                                >
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400 truncate">
+                                                            #{idx + 1} · {item.react_components[0] ? `<${item.react_components[0]}> ` : ''}
+                                                            {item.selector}
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setPickedTargets((prev) => prev.filter((_, i) => i !== idx))
+                                                            }
+                                                            className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                                                        >
+                                                            <X className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    </div>
+                                                    <input
+                                                        type="text"
+                                                        value={item.note || ''}
+                                                        onChange={(e) => {
+                                                            const val = e.target.value;
+                                                            setPickedTargets((prev) =>
+                                                                prev.map((t, i) => (i === idx ? { ...t, note: val } : t)),
+                                                            );
+                                                        }}
+                                                        placeholder={`Optional note for target #${idx + 1}...`}
+                                                        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1 text-[11px]"
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
                                     )}
                                 </div>
 
@@ -1811,7 +1965,6 @@ export default function QaReporterHost({
                             const captured = crashBanner;
                             setCrashBanner(null);
                             setSeverity(captured.kind === 'api_500' ? 'critical' : 'high');
-                            setCategory(captured.kind === 'api_500' ? 'api' : 'bug');
                             setTitle(captured.summary.slice(0, 120));
                             if (captured.detail) {
                                 setDescription(captured.detail);

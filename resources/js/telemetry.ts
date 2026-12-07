@@ -1,5 +1,7 @@
 import axios from 'axios';
 
+export type ErrorTier = 'critical' | 'api_error' | 'background';
+
 export interface CapturedNetworkCall {
     method: string;
     url: string;
@@ -10,6 +12,9 @@ export interface CapturedNetworkCall {
     error_excerpt?: string | null;
     source: 'axios' | 'fetch' | 'inertia';
     timestamp: string;
+    tier?: ErrorTier | null;
+    count?: number;
+    triggered_by?: string | null;
 }
 
 export interface CapturedConsoleError {
@@ -18,6 +23,9 @@ export interface CapturedConsoleError {
     source?: string;
     stack?: string;
     timestamp: string;
+    tier?: ErrorTier;
+    count?: number;
+    triggered_by?: string | null;
 }
 
 export interface CapturedBreadcrumb {
@@ -60,6 +68,7 @@ const breadcrumbBuffer: CapturedBreadcrumb[] = [];
 const crashListeners = new Set<(signal: CrashSignal) => void>();
 let installed = false;
 let lastRequestId: string | null = null;
+let lastActionContext: { label: string; atMs: number } | null = null;
 
 function pushLimited<T>(list: T[], item: T, limit = MAX_ITEMS): void {
     list.push(item);
@@ -106,6 +115,63 @@ function parseUrlString(input: RequestInfo | URL): string {
     return input?.url || '';
 }
 
+function activeActionWithin(windowMs = 2500): string | null {
+    if (!lastActionContext) {
+        return null;
+    }
+    if (performance.now() - lastActionContext.atMs <= windowMs) {
+        return lastActionContext.label;
+    }
+    return null;
+}
+
+/**
+ * Classifies failed network requests cleanly so missing images, canceled aborts,
+ * third-party fonts/analytics, or silent background polls don't trigger noisy false alarms,
+ * while still keeping background fails inspectable when needed.
+ */
+function classifyNetworkFailure(entry: Pick<CapturedNetworkCall, 'method' | 'url' | 'status' | 'ok' | 'error_excerpt' | 'source'>): ErrorTier | null {
+    if (entry.ok && (entry.status ?? 200) < 400) {
+        return null;
+    }
+
+    const status = entry.status ?? 0;
+    const lowerUrl = entry.url.toLowerCase();
+    const excerpt = (entry.error_excerpt || '').toLowerCase();
+
+    if (excerpt.includes('aborterror') || excerpt.includes('err_canceled') || excerpt.includes('canceled')) {
+        return 'background';
+    }
+
+    const isStaticAsset = /\.(svg|png|jpe?g|webp|gif|ico|woff2?|ttf|map)(\?|$)/i.test(lowerUrl)
+        || /fonts\.googleapis|fonts\.gstatic|cdnfonts|googletagmanager|google-analytics|clarity\.ms|hotjar/i.test(lowerUrl);
+
+    if (isStaticAsset && status < 500) {
+        return 'background';
+    }
+
+    if (status >= 500) {
+        return 'critical';
+    }
+
+    const isBackgroundPoll = entry.method === 'GET' && /unread-count|heartbeat|ping|keepalive|metrics|analytics\/track/i.test(lowerUrl);
+    if (isBackgroundPoll && status !== 500) {
+        return 'background';
+    }
+
+    return 'api_error';
+}
+
+function classifyConsoleFailure(entry: Pick<CapturedConsoleError, 'level' | 'message'>): ErrorTier {
+    if (entry.level === 'exception' || entry.level === 'rejection') {
+        return 'critical';
+    }
+    if (entry.level === 'warn') {
+        return 'background';
+    }
+    return 'api_error';
+}
+
 function emitCrashSignal(signal: CrashSignal): void {
     crashListeners.forEach((listener) => {
         try {
@@ -124,6 +190,9 @@ export function subscribeCrashSignals(listener: (signal: CrashSignal) => void): 
 }
 
 export function recordBreadcrumb(entry: CapturedBreadcrumb): void {
+    if (entry.type === 'click' || entry.type === 'submit') {
+        lastActionContext = { label: entry.label, atMs: performance.now() };
+    }
     pushLimited(breadcrumbBuffer, entry, MAX_BREADCRUMBS);
 }
 
@@ -138,26 +207,62 @@ export function recordNetworkCall(entry: CapturedNetworkCall): void {
     if (entry.request_id) {
         lastRequestId = entry.request_id;
     }
-    pushLimited(networkBuffer, entry);
 
-    if ((entry.status ?? 0) >= 500) {
+    const tier = entry.tier !== undefined ? entry.tier : classifyNetworkFailure(entry);
+    const triggeredBy = entry.triggered_by !== undefined ? entry.triggered_by : (tier ? activeActionWithin(3000) : null);
+
+    // Group repeated identical failures in the buffer so background polling doesn't crowd out real trace items.
+    if (tier !== null) {
+        const last = networkBuffer[networkBuffer.length - 1];
+        if (last && !last.ok && last.method === entry.method && last.url === entry.url && last.status === entry.status) {
+            last.count = (last.count ?? 1) + 1;
+            last.timestamp = entry.timestamp;
+            last.request_id = entry.request_id ?? last.request_id;
+            return;
+        }
+    }
+
+    pushLimited(networkBuffer, {
+        ...entry,
+        tier,
+        count: entry.count ?? 1,
+        triggered_by: triggeredBy,
+    });
+
+    if (tier === 'critical') {
         recordBreadcrumb({
             type: 'error',
-            label: `${entry.method} ${entry.url} -> HTTP ${entry.status}`,
+            label: `${entry.method} ${entry.url} -> HTTP ${entry.status ?? 'ERR'}`,
             path: typeof window !== 'undefined' ? window.location.pathname : null,
             timestamp: entry.timestamp,
         });
         emitCrashSignal({
             kind: 'api_500',
-            summary: `${entry.method} ${entry.url} returned HTTP ${entry.status}`,
+            summary: `${entry.method} ${entry.url} returned HTTP ${entry.status ?? 'ERR'}`,
             detail: entry.error_excerpt || undefined,
         });
     }
 }
 
 export function recordConsoleError(entry: CapturedConsoleError): void {
-    pushLimited(consoleBuffer, entry);
-    if (entry.level === 'exception' || entry.level === 'rejection') {
+    const tier = entry.tier ?? classifyConsoleFailure(entry);
+    const triggeredBy = entry.triggered_by !== undefined ? entry.triggered_by : activeActionWithin(3000);
+
+    const last = consoleBuffer[consoleBuffer.length - 1];
+    if (last && last.level === entry.level && last.message === entry.message) {
+        last.count = (last.count ?? 1) + 1;
+        last.timestamp = entry.timestamp;
+        return;
+    }
+
+    pushLimited(consoleBuffer, {
+        ...entry,
+        tier,
+        count: entry.count ?? 1,
+        triggered_by: triggeredBy,
+    });
+
+    if (tier === 'critical') {
         emitCrashSignal({
             kind: 'js_error',
             summary: entry.message,
@@ -170,8 +275,21 @@ export function getCapturedNetworkCalls(): CapturedNetworkCall[] {
     return [...networkBuffer];
 }
 
-export function getCapturedConsoleErrors(): CapturedConsoleError[] {
-    return [...consoleBuffer];
+export function getFailedNetworkCalls(includeBackground = true): CapturedNetworkCall[] {
+    return networkBuffer.filter((call) => {
+        const isFailure = !call.ok || (call.status ?? 0) >= 400;
+        if (!isFailure) {
+            return false;
+        }
+        return includeBackground ? true : call.tier !== 'background';
+    });
+}
+
+export function getCapturedConsoleErrors(includeBackground = true): CapturedConsoleError[] {
+    if (includeBackground) {
+        return [...consoleBuffer];
+    }
+    return consoleBuffer.filter((err) => err.tier !== 'background');
 }
 
 export function getLastRequestId(): string | null {
@@ -220,7 +338,7 @@ export function installQaTelemetry(): void {
     const originalWarn = console.warn.bind(console);
     console.warn = (...args: unknown[]) => {
         const msg = sanitizeText(args.map((a) => sanitizeText(a, 240)).join(' '), 700);
-        if (msg.toLowerCase().includes('error') || msg.toLowerCase().includes('failed') || msg.toLowerCase().includes('warning')) {
+        if (msg.toLowerCase().includes('error') || msg.toLowerCase().includes('failed')) {
             recordConsoleError({
                 level: 'warn',
                 message: msg,
@@ -247,7 +365,6 @@ export function installQaTelemetry(): void {
         });
     });
 
-    // Sanitized UI Breadcrumbs (captures action flow without logging sensitive input values)
     document.addEventListener(
         'click',
         (event) => {
