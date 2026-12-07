@@ -46,7 +46,6 @@ import {
     formatReactGrabSnippet,
     inspectDomElement,
     normalizeHoverTarget,
-    peekElementHoverMeta,
     type PickedElementContext,
 } from './element-inspector';
 import {
@@ -85,17 +84,6 @@ function hasDraftCommentsOrText(targets: PickedTargetItem[], titleVal: string, d
         titleVal.trim().length > 0 ||
         descVal.trim().length > 0
     );
-}
-
-function formatFriendlyTargetLabel(item: PickedTargetItem, idx: number): string {
-    const cleanText = (item.text || '').replace(/\s+/g, ' ').trim();
-    if (cleanText.length > 0) {
-        return cleanText.length > 34 ? `${cleanText.slice(0, 34)}…` : cleanText;
-    }
-    if (item.aria_label && item.aria_label.trim()) {
-        return item.aria_label.trim().slice(0, 34);
-    }
-    return `Selected Element #${idx + 1}`;
 }
 
 function getStoredGuestIdentity(): { name: string; email: string } {
@@ -267,7 +255,6 @@ export default function QaReporterHost({
     const [isOpen, setIsOpen] = useState(false);
     const [isPicking, setIsPicking] = useState(false);
     const [isFrozen, setIsFrozen] = useState(false);
-    const [activeTargetLabel, setActiveTargetLabel] = useState<string>('');
 
     const [title, setTitle] = useState('');
     const [description, setDescription] = useState('');
@@ -321,10 +308,6 @@ export default function QaReporterHost({
 
     // 60fps imperative refs for picker highlight
     const overlayBoxRef = useRef<HTMLDivElement | null>(null);
-    const overlayBadgeRef = useRef<HTMLDivElement | null>(null);
-    const badgeCompRef = useRef<HTMLSpanElement | null>(null);
-    const badgeSelRef = useRef<HTMLSpanElement | null>(null);
-    const badgeDimRef = useRef<HTMLSpanElement | null>(null);
     const currentHoverElementRef = useRef<Element | null>(null);
     const pickedDomElementsRef = useRef<Map<string, Element>>(new Map());
     const pinnedBoxDomRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -400,24 +383,18 @@ export default function QaReporterHost({
         if (overlayBoxRef.current) {
             overlayBoxRef.current.style.opacity = '0';
         }
-        if (overlayBadgeRef.current) {
-            overlayBadgeRef.current.style.opacity = '0';
-        }
         currentHoverElementRef.current = null;
         childHistoryRef.current = [];
-        setActiveTargetLabel('');
     }, []);
 
     const paintTargetOverlay = useCallback((element: Element | null, clearHoverRef = true) => {
         const boxEl = overlayBoxRef.current;
-        const badgeEl = overlayBadgeRef.current;
-        if (!boxEl || !badgeEl) {
+        if (!boxEl) {
             return;
         }
 
         if (!element || !document.contains(element) || element.closest('[data-qa-reporter-ignore="true"]')) {
             boxEl.style.opacity = '0';
-            badgeEl.style.opacity = '0';
             if (clearHoverRef) {
                 currentHoverElementRef.current = null;
             }
@@ -427,11 +404,9 @@ export default function QaReporterHost({
         const rect = element.getBoundingClientRect();
         if (rect.width <= 0 && rect.height <= 0) {
             boxEl.style.opacity = '0';
-            badgeEl.style.opacity = '0';
             return;
         }
 
-        const meta = peekElementHoverMeta(element);
         const left = Math.max(0, rect.left);
         const top = Math.max(0, rect.top);
         const width = Math.max(4, rect.width);
@@ -442,36 +417,7 @@ export default function QaReporterHost({
         boxEl.style.width = `${Math.round(width)}px`;
         boxEl.style.height = `${Math.round(height)}px`;
 
-        if (badgeCompRef.current) {
-            const readableComp = meta.componentName && meta.componentName.length > 2 ? meta.componentName : null;
-            badgeCompRef.current.textContent = readableComp ? `<${readableComp}>` : `<${meta.tag}>`;
-        }
-        if (badgeSelRef.current) {
-            badgeSelRef.current.textContent = meta.shortSelector;
-        }
-        if (badgeDimRef.current) {
-            badgeDimRef.current.textContent = `${Math.round(rect.width)}×${Math.round(rect.height)}`;
-        }
-
-        const badgeHeight = badgeEl.offsetHeight || 22;
-        const badgeWidth = Math.min(badgeEl.offsetWidth || 260, window.innerWidth - 16);
-        const gap = 4;
-
-        let badgeTop = top - badgeHeight - gap;
-        if (badgeTop < 8) {
-            const belowTop = top + height + gap;
-            badgeTop = belowTop + badgeHeight <= window.innerHeight - 56 ? belowTop : 8;
-        }
-
-        const badgeLeft = Math.max(10, Math.min(left, window.innerWidth - badgeWidth - 10));
-
-        badgeEl.style.opacity = '1';
-        badgeEl.style.transform = `translate3d(${Math.round(badgeLeft)}px, ${Math.round(badgeTop)}px, 0)`;
-
         currentHoverElementRef.current = element;
-        if (frozenRef.current) {
-            setActiveTargetLabel(`${meta.componentName ? `<${meta.componentName}> ` : ''}${meta.shortSelector}`);
-        }
     }, []);
 
     const syncPinnedOverlays = useCallback(() => {
@@ -744,12 +690,6 @@ export default function QaReporterHost({
                 setIsFrozen((prev) => {
                     const next = !prev;
                     frozenRef.current = next;
-                    if (next && currentHoverElementRef.current) {
-                        const meta = peekElementHoverMeta(currentHoverElementRef.current);
-                        setActiveTargetLabel(`${meta.componentName ? `<${meta.componentName}> ` : ''}${meta.shortSelector}`);
-                    } else if (!next) {
-                        setActiveTargetLabel('');
-                    }
                     return next;
                 });
                 return;
@@ -1228,7 +1168,6 @@ export default function QaReporterHost({
     const actionableConsole = getCapturedConsoleErrors(false);
     const failedCount = actionableCalls.length + actionableConsole.length;
     const backgroundCount = backgroundCalls.length + recentErrors.filter((e) => e.tier === 'background').length;
-    const guessedFile = guessEditorFileFromComponent(currentComponent);
 
     const allErrorChips = (() => {
         const chipMap = new Map<string, { baseKey: string; count: number; isBackground: boolean }>();
@@ -1423,22 +1362,6 @@ export default function QaReporterHost({
                 }}
                 className="pointer-events-none fixed will-change-transform"
             />
-            <div
-                ref={overlayBadgeRef}
-                data-qa-reporter-ignore="true"
-                style={{
-                    opacity: 0,
-                    left: 0,
-                    top: 0,
-                    zIndex: 2147483646,
-                    borderRadius: 0,
-                }}
-                className="pointer-events-none fixed flex max-w-[380px] items-center gap-1.5 border border-white/15 bg-black/95 px-2 py-0.5 font-mono text-[10px] text-white will-change-transform"
-            >
-                <span ref={badgeCompRef} className="shrink-0 font-semibold text-white" />
-                <span ref={badgeSelRef} className="truncate text-zinc-400" />
-                <span ref={badgeDimRef} className="shrink-0 text-zinc-500" />
-            </div>
 
             {/* Pinned Multi-Targets (scroll-synced 1px overlays with styled multi-line comment card) */}
             {isPicking &&
@@ -1540,11 +1463,13 @@ export default function QaReporterHost({
                                     <div className="flex items-center justify-between gap-2 text-[11px]">
                                         <div className="flex items-center gap-1.5 min-w-0">
                                             <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
-                                                #{idx + 1}
+                                                Pin #{idx + 1}
                                             </span>
-                                            <span className="truncate font-sans text-zinc-300">
-                                                {formatFriendlyTargetLabel(item, idx)}
-                                            </span>
+                                            {(item.is_draft || Boolean(item.note && item.note.trim())) && (
+                                                <span className="rounded bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.2 font-sans text-[9px] font-semibold text-amber-300">
+                                                    Draft
+                                                </span>
+                                            )}
                                         </div>
                                         <div className="flex items-center gap-1 shrink-0">
                                             <button
@@ -1657,7 +1582,7 @@ export default function QaReporterHost({
                                                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
                                             >
                                                 <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
-                                                    #{idx + 1}
+                                                    Pin #{idx + 1}
                                                 </span>
                                                 {(t.is_draft || Boolean(t.note && t.note.trim())) && (
                                                     <span className="shrink-0 rounded bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.5 font-sans text-[9px] font-semibold text-amber-300">
@@ -1666,9 +1591,6 @@ export default function QaReporterHost({
                                                             : 'Draft'}
                                                     </span>
                                                 )}
-                                                <span className="truncate font-sans text-[11px] text-zinc-200">
-                                                    {formatFriendlyTargetLabel(t, idx)}
-                                                </span>
                                             </button>
                                             <button
                                                 type="button"
@@ -1717,11 +1639,6 @@ export default function QaReporterHost({
                     <div className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/15 bg-black/95 px-3 py-1.5 text-xs font-medium text-white shadow-2xl backdrop-blur-md">
                         <Crosshair className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
                         <span className="hidden sm:inline text-[11px] text-zinc-300">Pick &amp; annotate</span>
-                        {activeTargetLabel && (
-                            <span className="max-w-[140px] truncate rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] text-zinc-200">
-                                {activeTargetLabel}
-                            </span>
-                        )}
 
                         <div className="mx-0.5 h-3.5 w-px bg-white/15" />
 
@@ -2142,7 +2059,7 @@ export default function QaReporterHost({
                                     className="qa-slim-scroll w-full resize-none rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs leading-snug text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
                                 />
 
-                                {(pickedTargets.length > 0 || guessedFile) && (
+                                {pickedTargets.length > 0 && (
                                     <div className="rounded-xl border border-white/10 bg-zinc-900/70 p-2.5 space-y-2">
                                         <div className="flex items-center justify-between gap-2">
                                             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
@@ -2150,93 +2067,80 @@ export default function QaReporterHost({
                                                 <span>Pins ({pickedTargets.length})</span>
                                             </span>
                                             <div className="flex items-center gap-1.5">
-                                                {pickedTargets.length > 0 && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setPickedTargets([]);
-                                                            pickedDomElementsRef.current.clear();
-                                                            pinnedBoxDomRefs.current.clear();
-                                                            pinnedChildHistoryRef.current.clear();
-                                                        }}
-                                                        className="text-zinc-500 hover:text-rose-400 cursor-pointer"
-                                                        title="Clear all pins"
-                                                    >
-                                                        <Trash2 className="h-3 w-3" />
-                                                    </button>
-                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setPickedTargets([]);
+                                                        pickedDomElementsRef.current.clear();
+                                                        pinnedBoxDomRefs.current.clear();
+                                                        pinnedChildHistoryRef.current.clear();
+                                                    }}
+                                                    className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                                                    title="Clear all pins"
+                                                >
+                                                    <Trash2 className="h-3 w-3" />
+                                                </button>
                                             </div>
                                         </div>
 
-                                        {guessedFile && (
-                                            <div className="truncate rounded-lg bg-black/50 px-2 py-1 font-mono text-[10px] text-zinc-400">
-                                                {guessedFile}
-                                            </div>
-                                        )}
-
-                                        {pickedTargets.length > 0 && (
-                                            <div className="space-y-1.5">
-                                                {pickedTargets.map((item, idx) => (
-                                                    <div
-                                                        key={item.uid || `${item.selector}-${idx}`}
-                                                        className="rounded-lg border border-white/10 bg-black/60 p-2 space-y-1.5"
-                                                    >
-                                                        <div className="flex items-center justify-between gap-1.5">
-                                                            <div className="flex min-w-0 items-center gap-1.5">
-                                                                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
-                                                                    #{idx + 1}
+                                        <div className="space-y-1.5">
+                                            {pickedTargets.map((item, idx) => (
+                                                <div
+                                                    key={item.uid || `${item.selector}-${idx}`}
+                                                    className="rounded-lg border border-white/10 bg-black/60 p-2 space-y-1.5"
+                                                >
+                                                    <div className="flex items-center justify-between gap-1.5">
+                                                        <div className="flex min-w-0 items-center gap-1.5">
+                                                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
+                                                                Pin #{idx + 1}
+                                                            </span>
+                                                            {(item.is_draft || Boolean(item.note && item.note.trim())) && (
+                                                                <span className="shrink-0 rounded bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.2 text-[9px] font-semibold text-amber-300">
+                                                                    {item.page_path &&
+                                                                    typeof window !== 'undefined' &&
+                                                                    item.page_path !== window.location.pathname
+                                                                        ? `Draft · ${item.page_path}`
+                                                                        : 'Draft'}
                                                                 </span>
-                                                                {(item.is_draft || Boolean(item.note && item.note.trim())) && (
-                                                                    <span className="shrink-0 rounded bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.2 text-[9px] font-semibold text-amber-300">
-                                                                        {item.page_path &&
-                                                                        typeof window !== 'undefined' &&
-                                                                        item.page_path !== window.location.pathname
-                                                                            ? `Draft · ${item.page_path}`
-                                                                            : 'Draft'}
-                                                                    </span>
-                                                                )}
-                                                                <span className="truncate text-[11px] text-zinc-300">
-                                                                    {formatFriendlyTargetLabel(item, idx)}
-                                                                </span>
-                                                            </div>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => {
-                                                                    if (item.uid) {
-                                                                        pickedDomElementsRef.current.delete(item.uid);
-                                                                        pinnedBoxDomRefs.current.delete(item.uid);
-                                                                        pinnedChildHistoryRef.current.delete(item.uid);
-                                                                    }
-                                                                    setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
-                                                                }}
-                                                                className="text-zinc-500 hover:text-rose-400 cursor-pointer"
-                                                            >
-                                                                <X className="h-3 w-3" />
-                                                            </button>
+                                                            )}
                                                         </div>
-                                                        {item.screenshot_data_url && (
-                                                            <img
-                                                                src={item.screenshot_data_url}
-                                                                alt={`Pin #${idx + 1}`}
-                                                                className="max-h-20 max-w-full rounded border border-white/10 bg-zinc-950 object-contain"
-                                                            />
-                                                        )}
-                                                        <textarea
-                                                            rows={2}
-                                                            value={item.note || ''}
-                                                            onChange={(e) => {
-                                                                const val = e.target.value;
-                                                                setPickedTargets((prev) =>
-                                                                    prev.map((t, i) => (i === idx ? { ...t, note: val } : t)),
-                                                                );
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (item.uid) {
+                                                                    pickedDomElementsRef.current.delete(item.uid);
+                                                                    pinnedBoxDomRefs.current.delete(item.uid);
+                                                                    pinnedChildHistoryRef.current.delete(item.uid);
+                                                                }
+                                                                setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
                                                             }}
-                                                            placeholder={`Comment on #${idx + 1}...`}
-                                                            className="qa-slim-scroll w-full resize-none rounded-lg border border-white/10 bg-zinc-950 px-2 py-1 text-[11px] leading-snug text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
-                                                        />
+                                                            className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                                                        >
+                                                            <X className="h-3 w-3" />
+                                                        </button>
                                                     </div>
-                                                ))}
-                                            </div>
-                                        )}
+                                                    {item.screenshot_data_url && (
+                                                        <img
+                                                            src={item.screenshot_data_url}
+                                                            alt={`Pin #${idx + 1}`}
+                                                            className="max-h-20 max-w-full rounded border border-white/10 bg-zinc-950 object-contain"
+                                                        />
+                                                    )}
+                                                    <textarea
+                                                        rows={2}
+                                                        value={item.note || ''}
+                                                        onChange={(e) => {
+                                                            const val = e.target.value;
+                                                            setPickedTargets((prev) =>
+                                                                prev.map((t, i) => (i === idx ? { ...t, note: val } : t)),
+                                                            );
+                                                        }}
+                                                        placeholder={`Comment on Pin #${idx + 1}...`}
+                                                        className="qa-slim-scroll w-full resize-none rounded-lg border border-white/10 bg-zinc-950 px-2 py-1 text-[11px] leading-snug text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/60"
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
                                     </div>
                                 )}
 
