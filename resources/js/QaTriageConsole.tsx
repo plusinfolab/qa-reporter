@@ -1,0 +1,1402 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Head, router } from '@inertiajs/react';
+import axios from 'axios';
+import {
+    Activity,
+    AlertTriangle,
+    ArrowLeft,
+    Bug,
+    Check,
+    CheckCircle2,
+    Clock,
+    Code2,
+    Copy,
+    Crosshair,
+    ExternalLink,
+    FileText,
+    Filter,
+    Flame,
+    Globe,
+    Layers,
+    Lock,
+    Maximize2,
+    Monitor,
+    Moon,
+    RefreshCw,
+    Search,
+    Server,
+    Shield,
+    Sun,
+    Terminal,
+    User,
+    X,
+} from 'lucide-react';
+
+interface ReporterActor {
+    guard?: string | null;
+    user_id?: number | null;
+    name?: string | null;
+    email?: string | null;
+    role?: string | null;
+    owner_id?: number | null;
+}
+
+interface NetworkCallRecord {
+    method: string;
+    url: string;
+    status: number | null;
+    ok: boolean;
+    duration_ms: number;
+    request_id?: string | null;
+    error_excerpt?: string | null;
+    source: string;
+    timestamp: string;
+}
+
+interface ConsoleErrorRecord {
+    level: string;
+    message: string;
+    timestamp: string;
+    source?: string;
+}
+
+interface ElementContextRecord {
+    tag?: string;
+    selector?: string;
+    text?: string | null;
+    role?: string | null;
+    aria_label?: string | null;
+    href?: string | null;
+    bounds?: { x: number; y: number; width: number; height: number };
+    react_components?: string[];
+    debug_source?: { fileName?: string; lineNumber?: number; columnNumber?: number } | null;
+}
+
+interface QaIssueEventRecord {
+    id: number;
+    event_type: string;
+    actor_name?: string | null;
+    actor_type?: string | null;
+    from_status?: string | null;
+    to_status?: string | null;
+    note?: string | null;
+    created_at: string;
+}
+
+interface QaIssueRecord {
+    id: number;
+    reference: string;
+    title: string;
+    description?: string | null;
+    severity: string;
+    status: string;
+    category: string;
+    environment?: string | null;
+    page_url: string;
+    route_name?: string | null;
+    inertia_component?: string | null;
+    request_id?: string | null;
+    reporter_guard?: string | null;
+    reporter_user_id?: number | null;
+    reporter_name?: string | null;
+    reporter_email?: string | null;
+    reporter_role?: string | null;
+    effective_owner_id?: number | null;
+    reporter_ip?: string | null;
+    device_summary?: string | null;
+    device_context?: Record<string, unknown> | null;
+    element_context?: ElementContextRecord | null;
+    page_state?: Record<string, unknown> | null;
+    console_errors?: ConsoleErrorRecord[] | null;
+    network_calls?: NetworkCallRecord[] | null;
+    server_log_excerpt?: string | null;
+    screenshot_path?: string | null;
+    assigned_to?: string | null;
+    resolved_by?: string | null;
+    resolution_commit?: string | null;
+    resolution_notes?: string | null;
+    resolved_at?: string | null;
+    created_at: string;
+    events?: QaIssueEventRecord[];
+}
+
+interface SelectedBundle {
+    report: QaIssueRecord;
+    screenshot_url?: string | null;
+    agent_markdown: string;
+}
+
+interface PaginatedReports {
+    data: QaIssueRecord[];
+    current_page: number;
+    last_page: number;
+    total: number;
+    prev_page_url?: string | null;
+    next_page_url?: string | null;
+}
+
+interface CountsSummary {
+    all: number;
+    open: number;
+    in_progress: number;
+    resolved: number;
+    verified: number;
+    wont_fix: number;
+    critical_open: number;
+}
+
+interface ConsoleProps {
+    reports: PaginatedReports;
+    counts: CountsSummary;
+    filters: {
+        status: string;
+        severity: string;
+        category?: string;
+        search: string;
+    };
+    selected: SelectedBundle | null;
+    prefix: string;
+    actor?: ReporterActor | null;
+    environment: string;
+    statuses: string[];
+    severities: string[];
+    categories: string[];
+}
+
+type InspectorTab = 'overview' | 'element' | 'network' | 'logs' | 'props';
+
+function severityBadgeClass(severity: string): string {
+    switch (severity) {
+        case 'critical':
+            return 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400';
+        case 'high':
+            return 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400';
+        case 'medium':
+            return 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400';
+        default:
+            return 'border-slate-500/30 bg-slate-500/10 text-slate-600 dark:text-slate-300';
+    }
+}
+
+function statusBadgeClass(status: string): string {
+    switch (status) {
+        case 'open':
+            return 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300';
+        case 'in_progress':
+            return 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300';
+        case 'resolved':
+        case 'verified':
+            return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+        default:
+            return 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300';
+    }
+}
+
+function formatStatusLabel(status: string): string {
+    return status.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function formatDateTime(iso?: string | null): string {
+    if (!iso) {
+        return '—';
+    }
+    try {
+        return new Date(iso).toLocaleString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+        });
+    } catch {
+        return iso;
+    }
+}
+
+function csrfToken(): string {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+}
+
+export default function QaTriageConsole({
+    reports,
+    counts: initialCounts,
+    filters,
+    selected: initialSelected,
+    prefix,
+    actor,
+    environment,
+    statuses,
+    severities,
+    categories,
+}: ConsoleProps) {
+    const [selectedBundle, setSelectedBundle] = useState<SelectedBundle | null>(initialSelected);
+    const [counts, setCounts] = useState<CountsSummary>(initialCounts);
+    const [reportList, setReportList] = useState<QaIssueRecord[]>(reports.data);
+    const [searchInput, setSearchInput] = useState(filters.search || '');
+    const [activeTab, setActiveTab] = useState<InspectorTab>('overview');
+    const [loadingIssue, setLoadingIssue] = useState(false);
+
+    // Resolution form state synced with selected report
+    const [editStatus, setEditStatus] = useState(initialSelected?.report.status || 'open');
+    const [assignedTo, setAssignedTo] = useState(initialSelected?.report.assigned_to || '');
+    const [resolutionCommit, setResolutionCommit] = useState(initialSelected?.report.resolution_commit || '');
+    const [resolutionNotes, setResolutionNotes] = useState(initialSelected?.report.resolution_notes || '');
+    const [savingUpdate, setSavingUpdate] = useState(false);
+    const [toastMessage, setToastMessage] = useState<string | null>(null);
+    const [copiedKey, setCopiedKey] = useState<string | null>(null);
+    const [lightboxOpen, setLightboxOpen] = useState(false);
+    const [showMcpHelp, setShowMcpHelp] = useState(false);
+    const [isDark, setIsDark] = useState<boolean>(false);
+
+    useEffect(() => {
+        setIsDark(document.documentElement.classList.contains('dark'));
+    }, []);
+
+    useEffect(() => {
+        if (!lightboxOpen && !showMcpHelp) {
+            return;
+        }
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                setLightboxOpen(false);
+                setShowMcpHelp(false);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [lightboxOpen, showMcpHelp]);
+
+    const toggleTheme = () => {
+        const nextDark = !isDark;
+        setIsDark(nextDark);
+        if (nextDark) {
+            document.documentElement.classList.add('dark');
+            document.documentElement.classList.remove('theme-light', 'light');
+            window.localStorage.setItem('theme', 'dark');
+        } else {
+            document.documentElement.classList.remove('dark');
+            document.documentElement.classList.add('theme-light', 'light');
+            window.localStorage.setItem('theme', 'light');
+        }
+    };
+
+    const flashToast = (msg: string) => {
+        setToastMessage(msg);
+        window.setTimeout(() => {
+            setToastMessage((prev) => (prev === msg ? null : prev));
+        }, 4500);
+    };
+
+    const copyText = (key: string, text: string) => {
+        void navigator.clipboard?.writeText(text);
+        setCopiedKey(key);
+        flashToast('Copied to clipboard.');
+        window.setTimeout(() => {
+            setCopiedKey((prev) => (prev === key ? null : prev));
+        }, 1800);
+    };
+
+    const syncSelectedReport = (bundle: SelectedBundle) => {
+        setSelectedBundle(bundle);
+        setEditStatus(bundle.report.status);
+        setAssignedTo(bundle.report.assigned_to || '');
+        setResolutionCommit(bundle.report.resolution_commit || '');
+        setResolutionNotes(bundle.report.resolution_notes || '');
+        setLightboxOpen(false);
+    };
+
+    const applyFilterNavigation = (overrides: Partial<typeof filters>, page?: number) => {
+        const next = {
+            status: filters.status,
+            severity: filters.severity,
+            category: filters.category || 'all',
+            search: searchInput,
+            ...overrides,
+            ...(page ? { page } : {}),
+        };
+        router.get(prefix, next, {
+            preserveScroll: true,
+        });
+    };
+
+    const handleSelectIssue = async (reportId: number) => {
+        if (selectedBundle?.report.id === reportId) {
+            return;
+        }
+        setLoadingIssue(true);
+        try {
+            const res = await axios.get<SelectedBundle>(`${prefix}/api/reports/${reportId}`);
+            syncSelectedReport(res.data);
+            const url = new URL(window.location.href);
+            url.searchParams.set('issue', String(reportId));
+            window.history.replaceState({}, '', url.toString());
+        } catch {
+            flashToast('Could not load issue details.');
+        } finally {
+            setLoadingIssue(false);
+        }
+    };
+
+    const handleSaveResolution = async (event?: React.FormEvent, quickStatus?: string) => {
+        if (event) {
+            event.preventDefault();
+        }
+        if (!selectedBundle) {
+            return;
+        }
+        const targetStatus = quickStatus || editStatus;
+        setSavingUpdate(true);
+        try {
+            const res = await axios.patch<{
+                status: string;
+                report: QaIssueRecord;
+                screenshot_url?: string | null;
+                agent_markdown: string;
+            }>(
+                `${prefix}/api/reports/${selectedBundle.report.id}`,
+                {
+                    status: targetStatus,
+                    assigned_to: assignedTo.trim() || null,
+                    resolution_commit: resolutionCommit.trim() || null,
+                    resolution_notes: resolutionNotes.trim() || null,
+                },
+                {
+                    headers: {
+                        'X-CSRF-TOKEN': csrfToken(),
+                    },
+                },
+            );
+
+            const previousStatus = selectedBundle.report.status;
+            const updatedBundle: SelectedBundle = {
+                report: res.data.report,
+                screenshot_url: res.data.screenshot_url ?? selectedBundle.screenshot_url,
+                agent_markdown: res.data.agent_markdown,
+            };
+            syncSelectedReport(updatedBundle);
+
+            setReportList((prev) => prev.map((item) => (item.id === res.data.report.id ? res.data.report : item)));
+            if (previousStatus !== res.data.report.status) {
+                setCounts((prev) => {
+                    const next = { ...prev };
+                    if (previousStatus in next) {
+                        (next as Record<string, number>)[previousStatus] = Math.max(
+                            0,
+                            (next as Record<string, number>)[previousStatus] - 1,
+                        );
+                    }
+                    if (res.data.report.status in next) {
+                        (next as Record<string, number>)[res.data.report.status] =
+                            ((next as Record<string, number>)[res.data.report.status] || 0) + 1;
+                    }
+                    return next;
+                });
+            }
+            flashToast(`Saved ${res.data.report.reference} (${formatStatusLabel(res.data.report.status)}).`);
+        } catch {
+            flashToast('Failed to save update.');
+        } finally {
+            setSavingUpdate(false);
+        }
+    };
+
+    const selectedReport = selectedBundle?.report ?? null;
+    const networkCalls = useMemo(() => selectedReport?.network_calls ?? [], [selectedReport]);
+    const failedCallsCount = useMemo(
+        () => networkCalls.filter((c) => !c.ok || (c.status ?? 0) >= 400).length,
+        [networkCalls],
+    );
+    const consoleErrors = useMemo(() => selectedReport?.console_errors ?? [], [selectedReport]);
+    const deviceCtx = (selectedReport?.device_context || {}) as Record<string, unknown>;
+
+    const statusTabs = [
+        { key: 'all', label: 'All Issues', count: counts.all },
+        { key: 'open', label: 'Open', count: counts.open },
+        { key: 'in_progress', label: 'In Progress', count: counts.in_progress },
+        { key: 'resolved', label: 'Resolved', count: counts.resolved },
+        { key: 'verified', label: 'Verified', count: counts.verified },
+        { key: 'wont_fix', label: 'Wont Fix', count: counts.wont_fix },
+    ];
+
+    return (
+        <>
+            <Head title="QA Reporter Console | SkillBloomer" />
+
+            <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0c0f16] dark:text-slate-100">
+                {/* Toast Notification */}
+                {toastMessage && (
+                    <div
+                        role="status"
+                        data-qa-toast="true"
+                        className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-white px-4 py-2.5 text-xs font-semibold text-slate-900 shadow-2xl dark:bg-slate-900 dark:text-slate-100"
+                    >
+                        <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                        <span>{toastMessage}</span>
+                    </div>
+                )}
+
+                {/* Sticky Header Bar (Matches Instructor Panel Topbar) */}
+                <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-[#111520]/95">
+                    <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+                        <div className="flex items-center gap-3">
+                            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm dark:bg-blue-600">
+                                <Bug className="h-4 w-4" />
+                            </div>
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <h1 className="text-base font-bold tracking-tight">QA Reporter Console</h1>
+                                    <span className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                                        {environment}
+                                    </span>
+                                </div>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Visual telemetry, React Fiber inspection & agent-ready triage workbench
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            {actor && (
+                                <span className="hidden xl:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                                    <User className="h-3.5 w-3.5" />
+                                    <strong className="text-slate-900 dark:text-white">{actor.name || actor.email}</strong>
+                                    <span>({actor.role || actor.guard})</span>
+                                </span>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setShowMcpHelp(true)}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                                <Terminal className="h-3.5 w-3.5 text-blue-500" />
+                                <span>CLI / MCP</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={toggleTheme}
+                                title="Toggle light / dark theme"
+                                className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white p-2 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                                {isDark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
+                            </button>
+                            <a
+                                href="/"
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                            >
+                                <ArrowLeft className="h-3.5 w-3.5" />
+                                <span className="hidden sm:inline">Back to App</span>
+                            </a>
+                            <button
+                                type="button"
+                                onClick={() => router.post(`${prefix}/logout`)}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                            >
+                                <Lock className="h-3.5 w-3.5" />
+                                <span>Lock</span>
+                            </button>
+                        </div>
+                    </div>
+                </header>
+
+                <main className="mx-auto flex max-w-[1600px] flex-col gap-5 px-4 py-5 sm:px-6">
+                    {/* KPI Summary Strip */}
+                    <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                        <button
+                            type="button"
+                            onClick={() => applyFilterNavigation({ status: 'open' })}
+                            className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-amber-500/50 dark:border-slate-800 dark:bg-[#141926] cursor-pointer"
+                        >
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Open Queue</span>
+                                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                                    <AlertTriangle className="h-4 w-4" />
+                                </span>
+                            </div>
+                            <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">{counts.open}</div>
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Awaiting developer triage</div>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => applyFilterNavigation({ status: 'in_progress' })}
+                            className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-blue-500/50 dark:border-slate-800 dark:bg-[#141926] cursor-pointer"
+                        >
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">In Progress</span>
+                                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                                    <Clock className="h-4 w-4" />
+                                </span>
+                            </div>
+                            <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">{counts.in_progress}</div>
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Actively being investigated</div>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => applyFilterNavigation({ status: 'open', severity: 'critical' })}
+                            className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-rose-500/50 dark:border-slate-800 dark:bg-[#141926] cursor-pointer"
+                        >
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Critical & High Active</span>
+                                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
+                                    <Flame className="h-4 w-4" />
+                                </span>
+                            </div>
+                            <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">{counts.critical_open}</div>
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Priority blockers & broken flows</div>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => applyFilterNavigation({ status: 'resolved' })}
+                            className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-emerald-500/50 dark:border-slate-800 dark:bg-[#141926] cursor-pointer"
+                        >
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Resolved / Verified</span>
+                                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                                    <CheckCircle2 className="h-4 w-4" />
+                                </span>
+                            </div>
+                            <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                                {counts.resolved + counts.verified}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Out of {counts.all} total captured</div>
+                        </button>
+                    </section>
+
+                    {/* Pill Tabs + Search & Filters */}
+                    <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-[#141926] xl:flex-row xl:items-center xl:justify-between">
+                        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900">
+                            {statusTabs.map((tab) => {
+                                const isActive = (filters.status || 'open') === tab.key;
+                                return (
+                                    <button
+                                        key={tab.key}
+                                        type="button"
+                                        onClick={() => applyFilterNavigation({ status: tab.key })}
+                                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer ${
+                                            isActive
+                                                ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600 dark:text-white'
+                                                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                                        }`}
+                                    >
+                                        <span>{tab.label}</span>
+                                        <span
+                                            className={`rounded-md px-1.5 py-0.2 text-[10px] font-bold ${
+                                                isActive
+                                                    ? 'bg-white/20 text-white'
+                                                    : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                            }`}
+                                        >
+                                            {tab.count}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                applyFilterNavigation({ search: searchInput });
+                            }}
+                            className="flex flex-wrap items-center gap-2"
+                        >
+                            <div className="relative min-w-[220px] flex-1 sm:flex-initial">
+                                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                                <input
+                                    type="text"
+                                    value={searchInput}
+                                    onChange={(e) => setSearchInput(e.target.value)}
+                                    placeholder="Search ref, title, component, reporter..."
+                                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                />
+                            </div>
+                            <select
+                                value={filters.severity || 'all'}
+                                onChange={(e) => applyFilterNavigation({ severity: e.target.value })}
+                                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            >
+                                <option value="all">All Severities</option>
+                                {severities.map((sev) => (
+                                    <option key={sev} value={sev}>
+                                        {formatStatusLabel(sev)}
+                                    </option>
+                                ))}
+                            </select>
+                            <select
+                                value={filters.category || 'all'}
+                                onChange={(e) => applyFilterNavigation({ category: e.target.value })}
+                                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            >
+                                <option value="all">All Categories</option>
+                                {categories.map((cat) => (
+                                    <option key={cat} value={cat}>
+                                        {cat.toUpperCase()}
+                                    </option>
+                                ))}
+                            </select>
+                            <button
+                                type="submit"
+                                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 dark:bg-blue-600 dark:text-white cursor-pointer"
+                            >
+                                <Filter className="h-3.5 w-3.5" />
+                                <span>Apply</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => router.reload()}
+                                title="Reload queue"
+                                className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                            </button>
+                        </form>
+                    </section>
+
+                    {/* Master-Detail Triage Workbench */}
+                    <section className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                        {/* Left Queue Column */}
+                        <div className="lg:col-span-4 flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden dark:border-slate-800 dark:bg-[#141926]">
+                            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    Issue Queue ({reports.total})
+                                </span>
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    Page {reports.current_page} / {Math.max(1, reports.last_page)}
+                                </span>
+                            </div>
+
+                            {reportList.length === 0 ? (
+                                <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
+                                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                        <CheckCircle2 className="h-5 w-5" />
+                                    </div>
+                                    <p className="mt-3 text-sm font-semibold">No matching QA issues</p>
+                                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                        Try switching the status tab or clear your search filters.
+                                    </p>
+                                </div>
+                            ) : (
+                                <div className="max-h-[72vh] divide-y divide-slate-200 overflow-y-auto dark:divide-slate-800">
+                                    {reportList.map((item) => {
+                                        const active = selectedReport?.id === item.id;
+                                        return (
+                                            <button
+                                                key={item.id}
+                                                type="button"
+                                                onClick={() => void handleSelectIssue(item.id)}
+                                                className={`block w-full p-4 text-left transition-colors cursor-pointer ${
+                                                    active
+                                                        ? 'bg-blue-50/80 border-l-4 border-l-blue-600 dark:bg-blue-950/35'
+                                                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 border-l-4 border-l-transparent'
+                                                }`}
+                                            >
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                                                        {item.reference}
+                                                    </span>
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span
+                                                            className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase ${severityBadgeClass(item.severity)}`}
+                                                        >
+                                                            {item.severity}
+                                                        </span>
+                                                        <span
+                                                            className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase ${statusBadgeClass(item.status)}`}
+                                                        >
+                                                            {formatStatusLabel(item.status)}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <div className="mt-1.5 line-clamp-2 text-sm font-semibold leading-snug text-slate-900 dark:text-white">
+                                                    {item.title}
+                                                </div>
+                                                <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                                    <span className="truncate font-mono">
+                                                        {item.inertia_component || item.route_name || item.page_url}
+                                                    </span>
+                                                    <span className="shrink-0">{formatDateTime(item.created_at)}</span>
+                                                </div>
+                                                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                                    By{' '}
+                                                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                                                        {item.reporter_name || 'Guest'}
+                                                    </span>{' '}
+                                                    <span>({item.reporter_guard || 'guest'})</span>
+                                                </div>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+
+                            {reports.last_page > 1 && (
+                                <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
+                                    <button
+                                        type="button"
+                                        disabled={reports.current_page <= 1}
+                                        onClick={() => applyFilterNavigation({}, reports.current_page - 1)}
+                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 cursor-pointer"
+                                    >
+                                        Previous
+                                    </button>
+                                    <span className="text-slate-500 dark:text-slate-400">
+                                        {reports.current_page} of {reports.last_page}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        disabled={reports.current_page >= reports.last_page}
+                                        onClick={() => applyFilterNavigation({}, reports.current_page + 1)}
+                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 cursor-pointer"
+                                    >
+                                        Next
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Right Inspector Column */}
+                        <div className="lg:col-span-8 flex flex-col gap-4">
+                            {!selectedReport ? (
+                                <div className="flex min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-800 dark:bg-[#141926]">
+                                    <Shield className="h-10 w-10 text-slate-400" />
+                                    <h2 className="mt-3 text-base font-bold">Select an issue to inspect</h2>
+                                    <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+                                        Captured screenshots, DOM/React Fiber component stacks, failing API calls, and correlated Laravel logs appear here.
+                                    </p>
+                                </div>
+                            ) : (
+                                <div className={`space-y-4 transition-opacity ${loadingIssue ? 'opacity-60' : 'opacity-100'}`}>
+                                    {/* Hero Issue Summary Card */}
+                                    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
+                                        <div className="flex flex-wrap items-start justify-between gap-4">
+                                            <div className="min-w-0 flex-1 space-y-1.5">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className="rounded-lg bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                                                        {selectedReport.reference}
+                                                    </span>
+                                                    <span
+                                                        className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${severityBadgeClass(selectedReport.severity)}`}
+                                                    >
+                                                        {selectedReport.severity}
+                                                    </span>
+                                                    <span
+                                                        className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${statusBadgeClass(selectedReport.status)}`}
+                                                    >
+                                                        {formatStatusLabel(selectedReport.status)}
+                                                    </span>
+                                                    <span className="rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                                        {selectedReport.category}
+                                                    </span>
+                                                </div>
+                                                <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+                                                    {selectedReport.title}
+                                                </h2>
+                                                <a
+                                                    href={selectedReport.page_url}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className="inline-flex max-w-full items-center gap-1.5 truncate font-mono text-xs text-blue-600 hover:underline dark:text-blue-400"
+                                                >
+                                                    <Globe className="h-3.5 w-3.5 shrink-0" />
+                                                    <span className="truncate">{selectedReport.page_url}</span>
+                                                    <ExternalLink className="h-3 w-3 shrink-0" />
+                                                </a>
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                {selectedReport.status !== 'resolved' && selectedReport.status !== 'verified' && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={savingUpdate}
+                                                        onClick={() => void handleSaveResolution(undefined, 'resolved')}
+                                                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                                                    >
+                                                        <Check className="h-3.5 w-3.5" />
+                                                        <span>Mark Resolved</span>
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => copyText('prompt', selectedBundle!.agent_markdown)}
+                                                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:opacity-90 dark:bg-blue-600 dark:text-white cursor-pointer"
+                                                >
+                                                    {copiedKey === 'prompt' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                                                    <span>{copiedKey === 'prompt' ? 'Copied Prompt!' : 'Copy Agent Prompt'}</span>
+                                                </button>
+                                                <a
+                                                    href={`${prefix}/reports/${selectedReport.id}/prompt`}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                                                >
+                                                    <FileText className="h-3.5 w-3.5" />
+                                                    <span>Raw .md</span>
+                                                </a>
+                                            </div>
+                                        </div>
+
+                                        {/* 4 Accountability Context Cards */}
+                                        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
+                                                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    <User className="h-3 w-3" />
+                                                    <span>Reporter Accountability</span>
+                                                </div>
+                                                <div className="mt-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                                                    {selectedReport.reporter_name || 'Guest Reporter'}
+                                                </div>
+                                                <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                                    {selectedReport.reporter_email || 'No email provided'}
+                                                </div>
+                                                <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                                    Guard: <strong className="text-slate-900 dark:text-slate-200">{selectedReport.reporter_guard || 'guest'}</strong> ·
+                                                    Role: <strong className="text-slate-900 dark:text-slate-200">{selectedReport.reporter_role || 'guest'}</strong>
+                                                </div>
+                                                {selectedReport.reporter_user_id && (
+                                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                        User #{selectedReport.reporter_user_id} · Owner #{selectedReport.effective_owner_id ?? selectedReport.reporter_user_id}
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
+                                                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    <Monitor className="h-3 w-3" />
+                                                    <span>Device & Network</span>
+                                                </div>
+                                                <div className="mt-1.5 font-mono text-xs font-bold text-slate-900 dark:text-white">
+                                                    {selectedReport.reporter_ip || 'Unknown IP'}
+                                                </div>
+                                                <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                                    {selectedReport.device_summary || 'Unknown Browser / Device'}
+                                                </div>
+                                                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                                    Theme: <strong className="text-slate-900 dark:text-slate-200">{String(deviceCtx.theme || 'light')}</strong> · TZ:{' '}
+                                                    <span className="font-mono">{String(deviceCtx.timezone || 'UTC')}</span>
+                                                </div>
+                                            </div>
+
+                                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
+                                                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    <Code2 className="h-3 w-3" />
+                                                    <span>Laravel & Inertia</span>
+                                                </div>
+                                                <div className="mt-1.5 truncate font-mono text-xs font-bold text-slate-900 dark:text-white">
+                                                    {selectedReport.inertia_component || '—'}
+                                                </div>
+                                                <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                                    Route: <span className="font-mono">{selectedReport.route_name || 'n/a'}</span>
+                                                </div>
+                                                <div className="mt-1 truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                                                    Req ID: {selectedReport.request_id || 'none'}
+                                                </div>
+                                            </div>
+
+                                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
+                                                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    <Shield className="h-3 w-3" />
+                                                    <span>Resolution Trail</span>
+                                                </div>
+                                                <div className="mt-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                                                    Assigned: {selectedReport.assigned_to || 'Unassigned'}
+                                                </div>
+                                                <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                                    Resolved by:{' '}
+                                                    <strong className="text-slate-900 dark:text-slate-200">
+                                                        {selectedReport.resolved_by || 'Pending'}
+                                                    </strong>
+                                                </div>
+                                                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                                    {selectedReport.resolved_at
+                                                        ? `Closed ${formatDateTime(selectedReport.resolved_at)}`
+                                                        : `Logged ${formatDateTime(selectedReport.created_at)}`}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Tabbed Diagnostics Switcher */}
+                                    <div className="flex flex-wrap items-center gap-1 rounded-2xl border border-slate-200 bg-slate-100 p-1.5 dark:border-slate-800 dark:bg-slate-900">
+                                        {(
+                                            [
+                                                { id: 'overview', label: 'Overview & Screenshot', icon: Layers },
+                                                {
+                                                    id: 'element',
+                                                    label: 'Element & React Stack',
+                                                    icon: Crosshair,
+                                                    badge: selectedReport.element_context?.react_components?.[0]
+                                                        ? `<${selectedReport.element_context.react_components[0]}>`
+                                                        : null,
+                                                },
+                                                {
+                                                    id: 'network',
+                                                    label: `Network & Console (${networkCalls.length}/${consoleErrors.length})`,
+                                                    icon: Activity,
+                                                    alert: failedCallsCount + consoleErrors.length > 0,
+                                                },
+                                                { id: 'logs', label: 'Laravel Logs', icon: Server },
+                                                {
+                                                    id: 'props',
+                                                    label: `Props & Audit (${selectedReport.events?.length || 0})`,
+                                                    icon: FileText,
+                                                },
+                                            ] as Array<{
+                                                id: InspectorTab;
+                                                label: string;
+                                                icon: React.ComponentType<{ className?: string }>;
+                                                badge?: string | null;
+                                                alert?: boolean;
+                                            }>
+                                        ).map((tab) => {
+                                            const Icon = tab.icon;
+                                            const active = activeTab === tab.id;
+                                            return (
+                                                <button
+                                                    key={tab.id}
+                                                    type="button"
+                                                    onClick={() => setActiveTab(tab.id)}
+                                                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium transition-all cursor-pointer ${
+                                                        active
+                                                            ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600 dark:text-white'
+                                                            : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                                                    }`}
+                                                >
+                                                    <Icon className="h-3.5 w-3.5" />
+                                                    <span>{tab.label}</span>
+                                                    {tab.badge && (
+                                                        <span
+                                                            className={`rounded px-1.5 py-0.2 font-mono text-[10px] ${
+                                                                active ? 'bg-white/20 text-white' : 'bg-blue-500/15 text-blue-600 dark:text-blue-300'
+                                                            }`}
+                                                        >
+                                                            {tab.badge}
+                                                        </span>
+                                                    )}
+                                                    {tab.alert && !active && <span className="h-2 w-2 rounded-full bg-rose-500" />}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+
+                                    {/* Tab Panel: Overview & Screenshot + Status Form */}
+                                    {activeTab === 'overview' && (
+                                        <div className="space-y-4">
+                                            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
+                                                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    Description & Reproduction Notes
+                                                </h3>
+                                                <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-900 dark:text-slate-100">
+                                                    {selectedReport.description || 'No extra reproduction notes provided.'}
+                                                </p>
+                                            </div>
+
+                                            {selectedBundle?.screenshot_url && (
+                                                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
+                                                    <div className="mb-3 flex items-center justify-between gap-2">
+                                                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                            Captured Screenshot
+                                                        </h3>
+                                                        <div className="flex items-center gap-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setLightboxOpen(true)}
+                                                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                                            >
+                                                                <Maximize2 className="h-3 w-3" />
+                                                                <span>Zoom Preview</span>
+                                                            </button>
+                                                            <a
+                                                                href={selectedBundle.screenshot_url}
+                                                                target="_blank"
+                                                                rel="noreferrer"
+                                                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                                                            >
+                                                                <ExternalLink className="h-3 w-3" />
+                                                                <span>Open PNG</span>
+                                                            </a>
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setLightboxOpen(true)}
+                                                        className="block w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950 cursor-zoom-in"
+                                                    >
+                                                        <img
+                                                            src={selectedBundle.screenshot_url}
+                                                            alt="QA Issue Screenshot"
+                                                            className="max-h-[420px] w-full object-contain"
+                                                        />
+                                                    </button>
+                                                </div>
+                                            )}
+
+                                            {/* Resolution & Accountability Form */}
+                                            <form
+                                                onSubmit={(e) => void handleSaveResolution(e)}
+                                                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926] space-y-4"
+                                            >
+                                                <div className="flex items-center justify-between">
+                                                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                        Update Status & Resolution Audit
+                                                    </h3>
+                                                    {selectedReport.resolution_commit && (
+                                                        <span className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-800">
+                                                            {selectedReport.resolution_commit}
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                                    <div className="space-y-1.5">
+                                                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">Status</label>
+                                                        <select
+                                                            value={editStatus}
+                                                            onChange={(e) => setEditStatus(e.target.value)}
+                                                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                                        >
+                                                            {statuses.map((st) => (
+                                                                <option key={st} value={st}>
+                                                                    {formatStatusLabel(st)}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">Assigned To</label>
+                                                        <input
+                                                            type="text"
+                                                            value={assignedTo}
+                                                            onChange={(e) => setAssignedTo(e.target.value)}
+                                                            placeholder="Dev / Agent name"
+                                                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                                        />
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                                            Commit / PR Ref
+                                                        </label>
+                                                        <input
+                                                            type="text"
+                                                            value={resolutionCommit}
+                                                            onChange={(e) => setResolutionCommit(e.target.value)}
+                                                            placeholder="e.g. PR #2270 or commit sha"
+                                                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                                        />
+                                                    </div>
+                                                </div>
+
+                                                <div className="space-y-1.5">
+                                                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">Resolution Notes</label>
+                                                    <textarea
+                                                        rows={2}
+                                                        value={resolutionNotes}
+                                                        onChange={(e) => setResolutionNotes(e.target.value)}
+                                                        placeholder="Root cause, fix summary, or verification notes..."
+                                                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                                    />
+                                                </div>
+
+                                                <div className="flex justify-end">
+                                                    <button
+                                                        type="submit"
+                                                        disabled={savingUpdate}
+                                                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:bg-blue-600 dark:text-white cursor-pointer"
+                                                    >
+                                                        <Check className="h-3.5 w-3.5" />
+                                                        <span>{savingUpdate ? 'Saving...' : 'Save Resolution Update'}</span>
+                                                    </button>
+                                                </div>
+                                            </form>
+                                        </div>
+                                    )}
+
+                                    {/* Tab Panel: Picked Element & React Fiber Tree */}
+                                    {activeTab === 'element' && (
+                                        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926] space-y-4">
+                                            {!selectedReport.element_context || Object.keys(selectedReport.element_context).length === 0 ? (
+                                                <p className="text-sm text-slate-500 dark:text-slate-400">
+                                                    No specific DOM element was picked for this report (general page report).
+                                                </p>
+                                            ) : (
+                                                <>
+                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <span className="rounded-lg bg-blue-500/10 px-2.5 py-1 font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                                                                &lt;{selectedReport.element_context.tag}&gt;
+                                                            </span>
+                                                            {selectedReport.element_context.bounds && (
+                                                                <span className="rounded-lg bg-slate-100 px-2 py-1 font-mono text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                                                    {selectedReport.element_context.bounds.width}×
+                                                                    {selectedReport.element_context.bounds.height} at (
+                                                                    {selectedReport.element_context.bounds.x},{' '}
+                                                                    {selectedReport.element_context.bounds.y})
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        {selectedReport.element_context.selector && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => copyText('selector', selectedReport.element_context!.selector!)}
+                                                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer"
+                                                            >
+                                                                {copiedKey === 'selector' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                                                <span>Copy Selector</span>
+                                                            </button>
+                                                        )}
+                                                    </div>
+
+                                                    {selectedReport.element_context.react_components &&
+                                                        selectedReport.element_context.react_components.length > 0 && (
+                                                            <div>
+                                                                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                                    React Fiber Component Hierarchy
+                                                                </div>
+                                                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                                                    {selectedReport.element_context.react_components.map((comp, idx) => (
+                                                                        <React.Fragment key={`${comp}-${idx}`}>
+                                                                            <span className="rounded-lg border border-blue-500/30 bg-blue-500/10 px-2 py-1 font-mono text-xs font-semibold text-blue-600 dark:text-blue-300">
+                                                                                &lt;{comp}&gt;
+                                                                            </span>
+                                                                            {idx <
+                                                                                selectedReport.element_context!.react_components!.length - 1 && (
+                                                                                <span className="text-slate-400">←</span>
+                                                                            )}
+                                                                        </React.Fragment>
+                                                                    ))}
+                                                                </div>
+                                                            </div>
+                                                        )}
+
+                                                    <div>
+                                                        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                            Target JSON Metadata
+                                                        </div>
+                                                        <pre className="mt-2 max-h-96 overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                                                            {JSON.stringify(selectedReport.element_context, null, 2)}
+                                                        </pre>
+                                                    </div>
+                                                </>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {/* Tab Panel: Network & Console Telemetry */}
+                                    {activeTab === 'network' && (
+                                        <div className="space-y-4">
+                                            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
+                                                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    Captured HTTP / Fetch / Inertia Requests ({networkCalls.length})
+                                                </h3>
+                                                {networkCalls.length === 0 ? (
+                                                    <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                                                        No API requests were recorded before capture.
+                                                    </p>
+                                                ) : (
+                                                    <div className="mt-3 overflow-x-auto">
+                                                        <table className="w-full text-left text-xs">
+                                                            <thead>
+                                                                <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                                                    <th className="pb-2 pr-3">Status</th>
+                                                                    <th className="pb-2 pr-3">Method</th>
+                                                                    <th className="pb-2 pr-3">Endpoint</th>
+                                                                    <th className="pb-2 pr-3">Duration</th>
+                                                                    <th className="pb-2">Request ID</th>
+                                                                </tr>
+                                                            </thead>
+                                                            <tbody className="divide-y divide-slate-200 font-mono text-[11px] dark:divide-slate-800">
+                                                                {networkCalls.map((call, idx) => (
+                                                                    <tr key={`${call.url}-${idx}`} className="align-top">
+                                                                        <td className="py-2 pr-3">
+                                                                            <span
+                                                                                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                                                                    !call.ok || (call.status ?? 0) >= 400
+                                                                                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                                                                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                                                                }`}
+                                                                            >
+                                                                                {call.status ?? 'ERR'}
+                                                                            </span>
+                                                                        </td>
+                                                                        <td className="py-2 pr-3 font-bold">{call.method}</td>
+                                                                        <td className="py-2 pr-3 max-w-md break-all">
+                                                                            <div>{call.url}</div>
+                                                                            {call.error_excerpt && (
+                                                                                <div className="mt-1 rounded bg-rose-500/10 p-1.5 text-[10px] text-rose-600 dark:text-rose-400">
+                                                                                    {call.error_excerpt}
+                                                                                </div>
+                                                                            )}
+                                                                        </td>
+                                                                        <td className="py-2 pr-3 text-slate-500 dark:text-slate-400">{call.duration_ms}ms</td>
+                                                                        <td className="py-2 text-slate-500 dark:text-slate-400">{call.request_id || '—'}</td>
+                                                                    </tr>
+                                                                ))}
+                                                            </tbody>
+                                                        </table>
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
+                                                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    Console Errors & Unhandled Exceptions ({consoleErrors.length})
+                                                </h3>
+                                                {consoleErrors.length === 0 ? (
+                                                    <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                                                        Zero browser console errors recorded.
+                                                    </p>
+                                                ) : (
+                                                    <pre className="mt-3 max-h-72 overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs text-rose-600 dark:border-slate-800 dark:bg-slate-950 dark:text-rose-400">
+                                                        {JSON.stringify(consoleErrors, null, 2)}
+                                                    </pre>
+                                                )}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {/* Tab Panel: Laravel Logs */}
+                                    {activeTab === 'logs' && (
+                                        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
+                                            <div className="mb-3 flex items-center justify-between">
+                                                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    Correlated Backend Log Excerpt
+                                                </h3>
+                                                {selectedReport.server_log_excerpt && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => copyText('logs', selectedReport.server_log_excerpt!)}
+                                                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer"
+                                                    >
+                                                        {copiedKey === 'logs' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                                        <span>Copy Logs</span>
+                                                    </button>
+                                                )}
+                                            </div>
+                                            <pre className="max-h-[500px] overflow-auto whitespace-pre-wrap rounded-xl border border-slate-800 bg-slate-950 p-4 font-mono text-[11px] leading-relaxed text-slate-200">
+                                                {selectedReport.server_log_excerpt || 'No correlated Laravel log lines recorded for this request.'}
+                                            </pre>
+                                        </div>
+                                    )}
+
+                                    {/* Tab Panel: Page State & Event Timeline */}
+                                    {activeTab === 'props' && (
+                                        <div className="space-y-4">
+                                            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
+                                                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    Accountability Event Timeline
+                                                </h3>
+                                                <div className="mt-3 space-y-2.5">
+                                                    {(selectedReport.events ?? []).map((ev) => (
+                                                        <div
+                                                            key={ev.id}
+                                                            className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/70"
+                                                        >
+                                                            <div>
+                                                                <span className="font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">
+                                                                    {formatStatusLabel(ev.event_type)}
+                                                                </span>
+                                                                <span className="ml-2 text-slate-500 dark:text-slate-400">
+                                                                    by{' '}
+                                                                    <strong className="text-slate-900 dark:text-slate-200">
+                                                                        {ev.actor_name || 'System'}
+                                                                    </strong>{' '}
+                                                                    {ev.actor_type ? `(${ev.actor_type})` : ''}
+                                                                </span>
+                                                                {ev.note && (
+                                                                    <div className="mt-1 text-slate-600 dark:text-slate-300">{ev.note}</div>
+                                                                )}
+                                                            </div>
+                                                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                                                {formatDateTime(ev.created_at)}
+                                                            </span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+
+                                            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
+                                                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    Redacted Inertia Page & Auth State
+                                                </h3>
+                                                <pre className="mt-3 max-h-96 overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                                                    {JSON.stringify(selectedReport.page_state || {}, null, 2)}
+                                                </pre>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    </section>
+                </main>
+            </div>
+
+            {/* Fullscreen Screenshot Zoom Lightbox */}
+            {lightboxOpen && selectedBundle?.screenshot_url && (
+                <div
+                    onClick={() => setLightboxOpen(false)}
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-xs cursor-zoom-out"
+                >
+                    <button
+                        type="button"
+                        onClick={() => setLightboxOpen(false)}
+                        className="absolute right-5 top-5 rounded-full bg-white/10 p-2 text-white hover:bg-white/20 cursor-pointer"
+                    >
+                        <X className="h-5 w-5" />
+                    </button>
+                    <img
+                        src={selectedBundle.screenshot_url}
+                        alt="Full resolution QA screenshot"
+                        onClick={(e) => e.stopPropagation()}
+                        className="max-h-[92vh] max-w-[94vw] rounded-xl object-contain shadow-2xl cursor-default"
+                    />
+                </div>
+            )}
+
+            {/* CLI / MCP Quick Reference Modal */}
+            {showMcpHelp && (
+                <div
+                    onClick={() => setShowMcpHelp(false)}
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl dark:border-slate-800 dark:bg-[#141926] dark:text-slate-100 space-y-4"
+                    >
+                        <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                                <Terminal className="h-4 w-4 text-blue-500" />
+                                <h3 className="text-sm font-bold">Developer CLI & AI MCP Access</h3>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowMcpHelp(false)}
+                                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+                        <div className="space-y-3 text-xs">
+                            <div>
+                                <div className="font-semibold">Artisan CLI Commands</div>
+                                <pre className="mt-1 rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-slate-950">
+{`php artisan qa:list --status=open
+php artisan qa:show ${selectedReport?.reference || 'QA-0001'}
+php artisan qa:resolve ${selectedReport?.reference || 'QA-0001'} --notes="Fixed validation"`}
+                                </pre>
+                            </div>
+                            <div>
+                                <div className="font-semibold">Laravel MCP Server (Local & HTTP)</div>
+                                <pre className="mt-1 rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-slate-950">
+{`php artisan mcp:start qa-reporter
+# Remote MCP URL: ${prefix}/mcp (Bearer QA_REPORTER_API_TOKEN)`}
+                                </pre>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </>
+    );
+}

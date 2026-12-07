@@ -1,0 +1,40 @@
+@tailwind components;
+@tailwind utilities;
+
+[data-qa-reporter-ignore="true"] {
+    --background: #ffffff;
+    --foreground: #0f172a;
+    --card: #ffffff;
+    --card-foreground: #0f172a;
+    --muted: #f1f5f9;
+    --muted-foreground: #64748b;
+    --border: #e2e8f0;
+    --input: #cbd5e1;
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.4;
+}
+
+.dark [data-qa-reporter-ignore="true"] {
+    --background: #0c0f16;
+    --foreground: #f8fafc;
+    --card: #141926;
+    --card-foreground: #f8fafc;
+    --muted: #1e293b;
+    --muted-foreground: #94a3b8;
+    --border: #1e293b;
+    --input: #334155;
+}
+
+[data-qa-reporter-ignore="true"] a {
+    margin-top: 0;
+    text-decoration: none;
+}
+
+[data-qa-reporter-ignore="true"] img {
+    height: auto;
+    margin: 0;
+}
+
+[data-qa-reporter-ignore="true"] button {
+    font-family: inherit;
+}

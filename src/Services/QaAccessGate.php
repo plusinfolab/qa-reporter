@@ -147,7 +147,11 @@ class QaAccessGate
                 continue;
             }
 
-            $user = Auth::guard($guardName)->user();
+            try {
+                $user = Auth::guard($guardName)->user();
+            } catch (\Throwable) {
+                continue;
+            }
             if (! $user instanceof Authenticatable) {
                 continue;
             }
@@ -197,6 +201,7 @@ class QaAccessGate
         return [
             'enabled' => true,
             'submitUrl' => $prefix.'/reports',
+            'csrfUrl' => $prefix.'/csrf',
             'triageUrl' => $prefix,
             'canAccessTriage' => $this->canAccessTriage($request),
             'environment' => app()->environment(),

@@ -98,11 +98,13 @@ class QaReportService
     {
         $status = (string) ($filters['status'] ?? '');
         $severity = (string) ($filters['severity'] ?? '');
+        $category = (string) ($filters['category'] ?? '');
         $search = trim((string) ($filters['search'] ?? ''));
 
         return QaIssueReport::query()
             ->status($status)
             ->when($severity !== '' && $severity !== 'all', fn ($q) => $q->where('severity', $severity))
+            ->when($category !== '' && $category !== 'all', fn ($q) => $q->where('category', $category))
             ->when($search !== '', function ($q) use ($search): void {
                 $like = '%'.$search.'%';
                 $q->where(function ($inner) use ($like): void {

@@ -63,10 +63,12 @@ class QaReportController extends Controller
         $actorType = $actor['guard'] ?? ($this->gate->hasValidApiToken($request) ? 'agent_api' : 'triage_session');
 
         $updated = $this->service->updateReport($report, $request->validated(), $actorName, $actorType);
+        $updated->load('events');
 
         return response()->json([
             'status' => 'updated',
             'report' => $updated,
+            'screenshot_url' => $updated->screenshotUrl(),
             'agent_markdown' => $updated->toAgentMarkdown(),
         ]);
     }

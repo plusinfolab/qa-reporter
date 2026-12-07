@@ -16,6 +16,12 @@ export interface PickedElementContext {
     } | null;
 }
 
+export interface HoverPeekInfo {
+    componentName: string | null;
+    tag: string;
+    shortSelector: string;
+}
+
 type ReactFiberNode = {
     type?: unknown;
     elementType?: unknown;
@@ -27,6 +33,37 @@ type ReactFiberNode = {
     };
     _debugOwner?: ReactFiberNode | null;
 };
+
+const HOVER_CACHE = new WeakMap<Element, HoverPeekInfo>();
+
+const SKIPPED_COMPONENT_NAMES = new Set([
+    'App',
+    'Inertia',
+    'Fragment',
+    'Suspense',
+    'Context.Provider',
+    'Provider',
+    'SlotClone',
+    'Primitive.div',
+    'Primitive.button',
+    'Primitive.span',
+]);
+
+const SVG_LEAF_TAGS = new Set([
+    'path',
+    'circle',
+    'rect',
+    'polygon',
+    'polyline',
+    'line',
+    'ellipse',
+    'g',
+    'defs',
+    'use',
+    'stop',
+    'lineargradient',
+    'radialgradient',
+]);
 
 function findReactFiber(element: Element): ReactFiberNode | null {
     const record = element as unknown as Record<string, unknown>;
@@ -53,14 +90,36 @@ function resolveFiberName(fiber: ReactFiberNode): string | null {
     }
 
     if (typeof candidate === 'object') {
-        const obj = candidate as { displayName?: string; render?: { displayName?: string; name?: string }; type?: { displayName?: string; name?: string } };
-        return obj.displayName || obj.render?.displayName || obj.render?.name || obj.type?.displayName || obj.type?.name || null;
+        const obj = candidate as {
+            displayName?: string;
+            render?: { displayName?: string; name?: string };
+            type?: { displayName?: string; name?: string };
+        };
+        return (
+            obj.displayName ||
+            obj.render?.displayName ||
+            obj.render?.name ||
+            obj.type?.displayName ||
+            obj.type?.name ||
+            null
+        );
     }
 
     return null;
 }
 
-function extractReactMetadata(element: Element): {
+function isUsefulComponentName(name: string | null): name is string {
+    if (!name || SKIPPED_COMPONENT_NAMES.has(name)) {
+        return false;
+    }
+    return name.length > 1;
+}
+
+function extractReactMetadata(
+    element: Element,
+    maxComponents = 6,
+    maxHops = 32,
+): {
     components: string[];
     debugSource: PickedElementContext['debug_source'];
 } {
@@ -69,7 +128,7 @@ function extractReactMetadata(element: Element): {
     let debugSource: PickedElementContext['debug_source'] = null;
     let steps = 0;
 
-    while (fiber && steps < 40) {
+    while (fiber && steps < maxHops) {
         if (!debugSource && fiber._debugSource) {
             debugSource = {
                 fileName: fiber._debugSource.fileName,
@@ -79,9 +138,9 @@ function extractReactMetadata(element: Element): {
         }
 
         const name = resolveFiberName(fiber);
-        if (name && !components.includes(name) && !['App', 'Inertia', 'Fragment', 'Suspense', 'Context.Provider'].includes(name)) {
+        if (isUsefulComponentName(name) && !components.includes(name)) {
             components.push(name);
-            if (components.length >= 6) {
+            if (components.length >= maxComponents) {
                 break;
             }
         }
@@ -91,6 +150,64 @@ function extractReactMetadata(element: Element): {
     }
 
     return { components, debugSource };
+}
+
+/**
+ * Normalizes SVG sub-shapes (path/circle/rect) to their owning <svg> or interactive control
+ * so small icon paths don't hijack hover targeting.
+ */
+export function normalizeHoverTarget(element: Element): Element {
+    const tag = element.tagName.toLowerCase();
+    if (SVG_LEAF_TAGS.has(tag)) {
+        const svg = element.closest('svg');
+        if (svg && !svg.closest('[data-qa-reporter-ignore="true"]')) {
+            const interactiveParent = svg.closest('button, a, [role="button"]');
+            return interactiveParent && !interactiveParent.closest('[data-qa-reporter-ignore="true"]')
+                ? interactiveParent
+                : svg;
+        }
+    }
+    return element;
+}
+
+/**
+ * Fast, WeakMap-cached metadata lookup designed for 60fps mousemove overlay updates.
+ * Avoids reading textContent or walking deep CSS selectors during hover.
+ */
+export function peekElementHoverMeta(element: Element): HoverPeekInfo {
+    const cached = HOVER_CACHE.get(element);
+    if (cached) {
+        return cached;
+    }
+
+    const tag = element.tagName.toLowerCase();
+    const { components } = extractReactMetadata(element, 1, 16);
+    let shortSelector = tag;
+
+    if (element.id) {
+        shortSelector = `${tag}#${element.id}`;
+    } else {
+        const slot = element.getAttribute('data-testid') || element.getAttribute('data-slot');
+        if (slot) {
+            shortSelector = `${tag}[${slot}]`;
+        } else {
+            const cls = Array.from(element.classList)
+                .filter((c) => c && !c.includes(':') && !c.includes('[') && c.length < 28)
+                .slice(0, 2);
+            if (cls.length > 0) {
+                shortSelector = `${tag}.${cls.join('.')}`;
+            }
+        }
+    }
+
+    const meta: HoverPeekInfo = {
+        componentName: components[0] ?? null,
+        tag,
+        shortSelector,
+    };
+
+    HOVER_CACHE.set(element, meta);
+    return meta;
 }
 
 export function buildCssSelector(element: Element): string {
@@ -133,8 +250,9 @@ export function buildCssSelector(element: Element): string {
 
 export function inspectDomElement(element: Element): PickedElementContext {
     const rect = element.getBoundingClientRect();
-    const { components, debugSource } = extractReactMetadata(element);
-    const rawText = (element.textContent || '').replace(/\s+/g, ' ').trim();
+    const { components, debugSource } = extractReactMetadata(element, 6, 40);
+    const isSmallNode = element.childElementCount <= 8;
+    const rawText = isSmallNode ? (element.textContent || '').replace(/\s+/g, ' ').trim() : '';
 
     return {
         selector: buildCssSelector(element),
@@ -163,5 +281,5 @@ export function formatReactGrabSnippet(ctx: PickedElementContext): string {
         : '';
     const textPart = ctx.text ? `\nText: "${ctx.text}"` : '';
 
-    return `<${ctx.tag}> (${compChain})\nSelector: ${ctx.selector}${textPart}${sourceLine}`;
+    return `<${ctx.tag}> (${compChain}) [${ctx.bounds.width}×${ctx.bounds.height}]\nSelector: ${ctx.selector}${textPart}${sourceLine}`;
 }

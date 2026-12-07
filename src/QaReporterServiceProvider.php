@@ -4,6 +4,7 @@ namespace SkillBloomer\QaReporter;
 
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\ServiceProvider;
+use Inertia\Inertia;
 use Laravel\Mcp\Facades\Mcp;
 use SkillBloomer\QaReporter\Console\Commands\QaListCommand;
 use SkillBloomer\QaReporter\Console\Commands\QaResolveCommand;
@@ -34,7 +35,6 @@ class QaReporterServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
-        $this->loadViewsFrom(__DIR__.'/../resources/views', 'qa-reporter');
 
         if ($this->app->runningInConsole()) {
             $this->publishes([
@@ -66,6 +66,10 @@ class QaReporterServiceProvider extends ServiceProvider
         }
         if (method_exists($kernel, 'pushMiddleware')) {
             $kernel->pushMiddleware(AttachQaRequestContext::class);
+        }
+
+        if (class_exists(Inertia::class)) {
+            Inertia::share('qaReporter', fn (): array => $this->app->make(QaAccessGate::class)->inertiaSharedProps(request()));
         }
     }
 }

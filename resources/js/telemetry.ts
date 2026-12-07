@@ -23,6 +23,7 @@ export interface CapturedConsoleError {
 export interface QaReporterConfig {
     enabled: boolean;
     submitUrl?: string;
+    csrfUrl?: string;
     triageUrl?: string;
     canAccessTriage?: boolean;
     environment?: string;

@@ -14,6 +14,7 @@ Route::middleware([EnsureQaEnabled::class, 'web'])
     ->prefix($prefix)
     ->as('qa-reporter.')
     ->group(function () use ($rateLimit): void {
+        Route::get('csrf', fn () => response()->json(['csrf_token' => csrf_token()]))->name('csrf');
         Route::get('login', [QaAuthController::class, 'showLogin'])->name('login');
         Route::post('login', [QaAuthController::class, 'authenticate'])->middleware('throttle:10,1')->name('login.post');
         Route::post('logout', [QaAuthController::class, 'logout'])->name('logout');

@@ -4,21 +4,23 @@ namespace SkillBloomer\QaReporter\Http\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\Response;
 use Illuminate\Routing\Controller;
+use Inertia\Inertia;
+use Inertia\Response as InertiaResponse;
 use SkillBloomer\QaReporter\Services\QaAccessGate;
 
 class QaAuthController extends Controller
 {
-    public function showLogin(Request $request, QaAccessGate $gate): Response|RedirectResponse
+    public function showLogin(Request $request, QaAccessGate $gate): InertiaResponse|RedirectResponse
     {
         if ($gate->canAccessTriage($request)) {
             return redirect()->route('qa-reporter.triage');
         }
 
-        return response()->view('qa-reporter::login', [
+        return Inertia::render('qa-reporter/TriageLogin', [
             'hasPasscodeConfigured' => (string) config('qa-reporter.triage_passcode', '') !== '',
             'prefix' => '/'.trim((string) config('qa-reporter.route_prefix', '_qa'), '/'),
+            'environment' => app()->environment(),
         ]);
     }
 
