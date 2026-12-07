@@ -88,6 +88,7 @@ interface ElementContextRecord {
     react_components?: string[];
     debug_source?: { fileName?: string; lineNumber?: number; columnNumber?: number } | null;
     note?: string;
+    screenshot_path?: string | null;
     control_state?: {
         disabled?: boolean;
         validation_message?: string | null;
@@ -277,7 +278,7 @@ export default function QaTriageConsole({
     const [savingComment, setSavingComment] = useState(false);
     const [toastMessage, setToastMessage] = useState<string | null>(null);
     const [copiedKey, setCopiedKey] = useState<string | null>(null);
-    const [lightboxOpen, setLightboxOpen] = useState(false);
+    const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
     const [showMcpHelp, setShowMcpHelp] = useState(false);
     const [isDark, setIsDark] = useState<boolean>(false);
 
@@ -352,19 +353,19 @@ export default function QaTriageConsole({
     }, [filters.status, filters.severity, searchInput, reports.current_page]);
 
     useEffect(() => {
-        if (!lightboxOpen && !showMcpHelp) {
+        if (!lightboxUrl && !showMcpHelp) {
             return;
         }
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
-                setLightboxOpen(false);
+                setLightboxUrl(null);
                 setShowMcpHelp(false);
             }
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [lightboxOpen, showMcpHelp]);
+    }, [lightboxUrl, showMcpHelp]);
 
     const toggleTheme = () => {
         const nextDark = !isDark;
@@ -403,7 +404,7 @@ export default function QaTriageConsole({
         setResolutionCommit(bundle.report.resolution_commit || '');
         setResolutionNotes(bundle.report.resolution_notes || '');
         setConfirmDeleteId(null);
-        setLightboxOpen(false);
+        setLightboxUrl(null);
     };
 
     const applyFilterNavigation = (overrides: Partial<typeof filters>, page?: number) => {
@@ -1292,7 +1293,7 @@ export default function QaTriageConsole({
                                                         <div className="flex items-center gap-2">
                                                             <button
                                                                 type="button"
-                                                                onClick={() => setLightboxOpen(true)}
+                                                                onClick={() => setLightboxUrl(selectedBundle.screenshot_url || null)}
                                                                 className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                                             >
                                                                 <Maximize2 className="h-3 w-3" />
@@ -1305,13 +1306,13 @@ export default function QaTriageConsole({
                                                                 className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
                                                             >
                                                                 <ExternalLink className="h-3 w-3" />
-                                                                <span>Open PNG</span>
+                                                                <span>Open Image</span>
                                                             </a>
                                                         </div>
                                                     </div>
                                                     <button
                                                         type="button"
-                                                        onClick={() => setLightboxOpen(true)}
+                                                        onClick={() => setLightboxUrl(selectedBundle.screenshot_url || null)}
                                                         className="block w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950 cursor-zoom-in"
                                                     >
                                                         <img
@@ -1322,6 +1323,51 @@ export default function QaTriageConsole({
                                                     </button>
                                                 </div>
                                             )}
+
+                                            {selectedReport.element_context?.targets &&
+                                                selectedReport.element_context.targets.some((t) => Boolean(t.screenshot_path)) && (
+                                                    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926] space-y-3">
+                                                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                            Captured Component Crops
+                                                        </h3>
+                                                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                                            {selectedReport.element_context.targets.map((targetItem, tIdx) => {
+                                                                if (!targetItem.screenshot_path) {
+                                                                    return null;
+                                                                }
+                                                                const cropUrl = `${prefix}/reports/${selectedReport.id}/target-screenshot/${tIdx}`;
+                                                                return (
+                                                                    <div
+                                                                        key={`ov-crop-${tIdx}`}
+                                                                        className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-900 space-y-1.5"
+                                                                    >
+                                                                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                                                                            <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                                                                #{tIdx + 1} · &lt;{targetItem.tag ?? 'el'}&gt;
+                                                                            </span>
+                                                                            {targetItem.note && (
+                                                                                <span className="truncate text-slate-600 dark:text-slate-300">
+                                                                                    {targetItem.note}
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setLightboxUrl(cropUrl)}
+                                                                            className="block w-full overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950 cursor-zoom-in"
+                                                                        >
+                                                                            <img
+                                                                                src={cropUrl}
+                                                                                alt={`Component #${tIdx + 1}`}
+                                                                                className="max-h-40 w-full object-contain"
+                                                                            />
+                                                                        </button>
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    </div>
+                                                )}
 
                                             {selectedBundle?.video_url && (
                                                 <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#141926]">
@@ -1564,6 +1610,23 @@ export default function QaTriageConsole({
                                                                             <div className="rounded-lg border border-blue-500/20 bg-blue-500/10 px-2.5 py-1.5 text-xs font-medium text-blue-800 dark:text-blue-200">
                                                                                 Note: {targetItem.note}
                                                                             </div>
+                                                                        )}
+                                                                        {targetItem.screenshot_path && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() =>
+                                                                                    setLightboxUrl(
+                                                                                        `${prefix}/reports/${selectedReport.id}/target-screenshot/${tIdx}`,
+                                                                                    )
+                                                                                }
+                                                                                className="block overflow-hidden rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-950 cursor-zoom-in"
+                                                                            >
+                                                                                <img
+                                                                                    src={`${prefix}/reports/${selectedReport.id}/target-screenshot/${tIdx}`}
+                                                                                    alt={`Target #${tIdx + 1} snapshot`}
+                                                                                    className="max-h-36 w-auto object-contain"
+                                                                                />
+                                                                            </button>
                                                                         )}
                                                                         {targetItem.control_state && (
                                                                             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
@@ -1920,20 +1983,20 @@ export default function QaTriageConsole({
             </div>
 
             {/* Fullscreen Screenshot Zoom Lightbox */}
-            {lightboxOpen && selectedBundle?.screenshot_url && (
+            {lightboxUrl && (
                 <div
-                    onClick={() => setLightboxOpen(false)}
+                    onClick={() => setLightboxUrl(null)}
                     className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-xs cursor-zoom-out"
                 >
                     <button
                         type="button"
-                        onClick={() => setLightboxOpen(false)}
+                        onClick={() => setLightboxUrl(null)}
                         className="absolute right-5 top-5 rounded-full bg-white/10 p-2 text-white hover:bg-white/20 cursor-pointer"
                     >
                         <X className="h-5 w-5" />
                     </button>
                     <img
-                        src={selectedBundle.screenshot_url}
+                        src={lightboxUrl}
                         alt="Full resolution QA screenshot"
                         onClick={(e) => e.stopPropagation()}
                         className="max-h-[92vh] max-w-[94vw] rounded-xl object-contain shadow-2xl cursor-default"

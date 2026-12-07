@@ -4,8 +4,81 @@
  * or hitting large POST payload limits.
  */
 const CAPTURE_TIMEOUT_MS = 3500;
+const ELEMENT_CAPTURE_TIMEOUT_MS = 2400;
 
 const IGNORED_TAGS = new Set(['SCRIPT', 'NOSCRIPT', 'IFRAME', 'VIDEO', 'AUDIO']);
+
+function shouldIncludeScreenshotNode(node: Node): boolean {
+    if (node instanceof Element) {
+        if (node.closest('[data-qa-reporter-ignore="true"]')) {
+            return false;
+        }
+        if (IGNORED_TAGS.has(node.tagName)) {
+            return false;
+        }
+        if (
+            node.tagName === 'LINK' &&
+            node.getAttribute('rel') === 'stylesheet' &&
+            /fonts\.googleapis|cdnfonts|use\.typekit/i.test(node.getAttribute('href') || '')
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function resolveOpaqueBackground(element: Element): string {
+    let cur: Element | null = element;
+    while (cur) {
+        const bg = window.getComputedStyle(cur).backgroundColor;
+        if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') {
+            return bg;
+        }
+        cur = cur.parentElement;
+    }
+    return '#ffffff';
+}
+
+export async function captureElementScreenshot(element: Element): Promise<string | null> {
+    if (typeof window === 'undefined' || !document.contains(element)) {
+        return null;
+    }
+
+    const rect = element.getBoundingClientRect();
+    if (rect.width < 6 || rect.height < 6) {
+        return null;
+    }
+
+    // If the user selected a huge page-wide wrapper (> 92% of viewport), skip cropping it as a component.
+    if (rect.width > window.innerWidth * 1.15 && rect.height > window.innerHeight * 1.5) {
+        return null;
+    }
+
+    try {
+        const { domToJpeg } = await import('modern-screenshot');
+        const capturePromise = domToJpeg(element, {
+            scale: 1,
+            quality: 0.88,
+            timeout: 2000,
+            backgroundColor: resolveOpaqueBackground(element),
+            fetch: {
+                requestInit: {
+                    cache: 'force-cache',
+                },
+            },
+            filter: shouldIncludeScreenshotNode,
+        });
+
+        const timeoutPromise = new Promise<null>((resolve) => {
+            window.setTimeout(() => resolve(null), ELEMENT_CAPTURE_TIMEOUT_MS);
+        });
+
+        const dataUrl = await Promise.race([capturePromise, timeoutPromise]);
+        return typeof dataUrl === 'string' && dataUrl.startsWith('data:image/') ? dataUrl : null;
+    } catch {
+        return null;
+    }
+}
 
 export async function captureViewportPng(): Promise<string | null> {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -22,7 +95,7 @@ export async function captureViewportPng(): Promise<string | null> {
             timeout: 2800,
             width: window.innerWidth,
             height: window.innerHeight,
-            backgroundColor: window.getComputedStyle(document.body).backgroundColor || '#ffffff',
+            backgroundColor: resolveOpaqueBackground(target),
             style: {
                 transform: `translate(${-window.scrollX}px, ${-window.scrollY}px)`,
             },
@@ -31,24 +104,7 @@ export async function captureViewportPng(): Promise<string | null> {
                     cache: 'force-cache',
                 },
             },
-            filter: (node) => {
-                if (node instanceof Element) {
-                    if (node.closest('[data-qa-reporter-ignore="true"]')) {
-                        return false;
-                    }
-                    if (IGNORED_TAGS.has(node.tagName)) {
-                        return false;
-                    }
-                    if (
-                        node.tagName === 'LINK' &&
-                        node.getAttribute('rel') === 'stylesheet' &&
-                        /fonts\.googleapis|cdnfonts|use\.typekit/i.test(node.getAttribute('href') || '')
-                    ) {
-                        return false;
-                    }
-                }
-                return true;
-            },
+            filter: shouldIncludeScreenshotNode,
         });
 
         const timeoutPromise = new Promise<null>((resolve) => {

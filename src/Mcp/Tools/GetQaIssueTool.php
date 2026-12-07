@@ -29,21 +29,60 @@ class GetQaIssueTool extends Tool
         $disk = (string) config('qa-reporter.storage_disk', 'local');
         $screenshotAbsPath = null;
         $videoAbsPath = null;
-        $imageResponse = null;
+        $imageResponses = [];
+        $attachedPaths = [];
+        $includeImage = (bool) ($validated['include_screenshot'] ?? true);
+
+        $readImageResponse = static function (string $relPath) use ($disk): ?Response {
+            if (! Storage::disk($disk)->exists($relPath)) {
+                return null;
+            }
+            $binary = Storage::disk($disk)->get($relPath);
+            if (! is_string($binary) || $binary === '') {
+                return null;
+            }
+            $ext = strtolower(pathinfo($relPath, PATHINFO_EXTENSION));
+            $mime = match ($ext) {
+                'jpg', 'jpeg' => 'image/jpeg',
+                'webp' => 'image/webp',
+                default => 'image/png',
+            };
+
+            return Response::image($binary, $mime);
+        };
 
         if (! empty($report->screenshot_path) && Storage::disk($disk)->exists($report->screenshot_path)) {
             $screenshotAbsPath = Storage::disk($disk)->path($report->screenshot_path);
-            $includeImage = (bool) ($validated['include_screenshot'] ?? true);
             if ($includeImage) {
-                $binary = Storage::disk($disk)->get($report->screenshot_path);
-                if (is_string($binary) && $binary !== '') {
-                    $ext = strtolower(pathinfo($report->screenshot_path, PATHINFO_EXTENSION));
-                    $mime = match ($ext) {
-                        'jpg', 'jpeg' => 'image/jpeg',
-                        'webp' => 'image/webp',
-                        default => 'image/png',
-                    };
-                    $imageResponse = Response::image($binary, $mime);
+                $img = $readImageResponse($report->screenshot_path);
+                if ($img !== null) {
+                    $imageResponses[] = $img;
+                    $attachedPaths[$report->screenshot_path] = true;
+                }
+            }
+        }
+
+        $targetScreenshots = [];
+        if (is_array($report->element_context) && is_array($report->element_context['targets'] ?? null)) {
+            foreach ($report->element_context['targets'] as $idx => $targetItem) {
+                if (! is_array($targetItem) || empty($targetItem['screenshot_path'])) {
+                    continue;
+                }
+                $rel = (string) $targetItem['screenshot_path'];
+                if (! Storage::disk($disk)->exists($rel)) {
+                    continue;
+                }
+                $targetScreenshots[] = [
+                    'target_index' => $idx + 1,
+                    'note' => $targetItem['note'] ?? null,
+                    'file_path' => Storage::disk($disk)->path($rel),
+                ];
+                if ($includeImage && ! isset($attachedPaths[$rel]) && count($imageResponses) < 5) {
+                    $img = $readImageResponse($rel);
+                    if ($img !== null) {
+                        $imageResponses[] = $img;
+                        $attachedPaths[$rel] = true;
+                    }
                 }
             }
         }
@@ -55,12 +94,13 @@ class GetQaIssueTool extends Tool
         $textResponse = Response::text((string) json_encode([
             'report' => $report,
             'screenshot_file_path' => $screenshotAbsPath,
+            'target_screenshots' => $targetScreenshots,
             'video_file_path' => $videoAbsPath,
             'agent_markdown' => $report->toAgentMarkdown(),
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 
-        if ($imageResponse !== null) {
-            return Response::make([$textResponse, $imageResponse]);
+        if ($imageResponses !== []) {
+            return Response::make(array_merge([$textResponse], $imageResponses));
         }
 
         return $textResponse;

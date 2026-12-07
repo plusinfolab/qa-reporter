@@ -128,6 +128,18 @@ class QaIssueReport extends Model
         return '/'.$prefix.'/reports/'.$this->id.'/screenshot';
     }
 
+    public function targetScreenshotUrl(int $index): ?string
+    {
+        $targets = is_array($this->element_context) ? ($this->element_context['targets'] ?? null) : null;
+        if (! is_array($targets) || empty($targets[$index]['screenshot_path'])) {
+            return null;
+        }
+
+        $prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');
+
+        return '/'.$prefix.'/reports/'.$this->id.'/target-screenshot/'.$index;
+    }
+
     public function videoUrl(): ?string
     {
         if (empty($this->video_path)) {
@@ -285,6 +297,9 @@ class QaIssueReport extends Model
                 }
                 if (! empty($t['note'])) {
                     $line .= ' · note: _'.$t['note'].'_';
+                }
+                if (! empty($t['screenshot_path'])) {
+                    $line .= ' · crop: `'.$t['screenshot_path'].'`';
                 }
                 $targets[] = $line;
             }

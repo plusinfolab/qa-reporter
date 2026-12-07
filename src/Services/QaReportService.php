@@ -46,7 +46,30 @@ class QaReportService
             ? (string) $data['request_id']
             : ($requestIds !== [] ? (string) end($requestIds) : ($request->attributes->get('qa_request_id') ?: null));
 
-        $elementContext = $this->redactor->redactArray((array) ($data['element_context'] ?? []));
+        $elementContext = (array) ($data['element_context'] ?? []);
+        $firstTargetScreenshotPath = null;
+        if (isset($elementContext['screenshot_data_url']) && is_string($elementContext['screenshot_data_url'])) {
+            unset($elementContext['screenshot_data_url']);
+        }
+        if (is_array($elementContext['targets'] ?? null)) {
+            foreach ($elementContext['targets'] as $tIdx => $targetEntry) {
+                if (! is_array($targetEntry)) {
+                    continue;
+                }
+                if (! empty($targetEntry['screenshot_data_url']) && is_string($targetEntry['screenshot_data_url'])) {
+                    $savedTargetShot = $this->storeScreenshot($targetEntry['screenshot_data_url']);
+                    if ($savedTargetShot !== null) {
+                        $targetEntry['screenshot_path'] = $savedTargetShot;
+                        if ($firstTargetScreenshotPath === null) {
+                            $firstTargetScreenshotPath = $savedTargetShot;
+                        }
+                    }
+                }
+                unset($targetEntry['screenshot_data_url']);
+                $elementContext['targets'][$tIdx] = $targetEntry;
+            }
+        }
+        $elementContext = $this->redactor->redactArray($elementContext);
         $consoleErrors = $this->redactor->redactArray((array) ($data['console_errors'] ?? []));
         $pageState = $this->redactor->redactArray((array) ($data['page_state'] ?? []));
 
@@ -97,6 +120,9 @@ class QaReportService
         }
 
         $screenshotPath = $this->storeScreenshot((string) ($data['screenshot_data_url'] ?? ''));
+        if ($screenshotPath === null && $firstTargetScreenshotPath !== null) {
+            $screenshotPath = $firstTargetScreenshotPath;
+        }
         $videoPath = $this->storeVideo((string) ($data['video_data_url'] ?? ''));
 
         $report = QaIssueReport::query()->create([
@@ -273,6 +299,14 @@ class QaReportService
         $disk = (string) config('qa-reporter.storage_disk', 'local');
         if (! empty($report->screenshot_path) && Storage::disk($disk)->exists($report->screenshot_path)) {
             Storage::disk($disk)->delete($report->screenshot_path);
+        }
+        if (is_array($report->element_context) && is_array($report->element_context['targets'] ?? null)) {
+            foreach ($report->element_context['targets'] as $targetItem) {
+                $targetPath = is_array($targetItem) ? ($targetItem['screenshot_path'] ?? null) : null;
+                if (is_string($targetPath) && $targetPath !== '' && Storage::disk($disk)->exists($targetPath)) {
+                    Storage::disk($disk)->delete($targetPath);
+                }
+            }
         }
         if (! empty($report->video_path) && Storage::disk($disk)->exists($report->video_path)) {
             Storage::disk($disk)->delete($report->video_path);

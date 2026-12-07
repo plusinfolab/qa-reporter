@@ -52,6 +52,7 @@ import {
 } from './element-inspector';
 import {
     captureBrowserTabFrame,
+    captureElementScreenshot,
     captureViewportPng,
     readImageFileAsDataUrl,
     startTabVideoRecording,
@@ -103,7 +104,11 @@ function guessEditorFileFromComponent(component?: string): string | null {
     return `resources/js/pages/${component}.tsx`;
 }
 
-type PickedTargetItem = PickedElementContext & { note?: string };
+type PickedTargetItem = PickedElementContext & {
+    uid?: string;
+    note?: string;
+    screenshot_data_url?: string | null;
+};
 
 function buildQuickAgentPrompt(params: {
     reference: string;
@@ -241,7 +246,6 @@ export default function QaReporterHost({
     const [guestName, setGuestName] = useState(() => (typeof window !== 'undefined' ? getStoredGuestIdentity().name : ''));
     const [guestEmail, setGuestEmail] = useState(() => (typeof window !== 'undefined' ? getStoredGuestIdentity().email : ''));
     const [pickedTargets, setPickedTargets] = useState<PickedTargetItem[]>([]);
-    const [multiPickMode, setMultiPickMode] = useState(false);
     const [editingTargetIdx, setEditingTargetIdx] = useState<number | null>(null);
     const [selectedErrorItems, setSelectedErrorItems] = useState<string[]>([]);
     const [showBackgroundErrors, setShowBackgroundErrors] = useState(false);
@@ -294,10 +298,13 @@ export default function QaReporterHost({
     const badgeSelRef = useRef<HTMLSpanElement | null>(null);
     const badgeDimRef = useRef<HTMLSpanElement | null>(null);
     const currentHoverElementRef = useRef<Element | null>(null);
+    const pickedDomElementsRef = useRef<Map<string, Element>>(new Map());
+    const pinnedBoxDomRefs = useRef<Map<string, HTMLDivElement>>(new Map());
     const childHistoryRef = useRef<Element[]>([]);
     const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
     const frozenRef = useRef(false);
     const rafIdRef = useRef<number | null>(null);
+    const scrollSyncRafRef = useRef<number | null>(null);
     const captureGenRef = useRef(0);
     const recorderRef = useRef<TabRecorderHandle | null>(null);
     const recordTimerRef = useRef<number | null>(null);
@@ -493,14 +500,29 @@ export default function QaReporterHost({
             setErrorMsg(null);
             setStudioOpen(false);
             setAnnotationHistory([]);
+            const activeTargets = targetsOverride !== undefined ? targetsOverride : pickedTargets;
             if (targetsOverride !== undefined) {
                 setPickedTargets(targetsOverride);
             }
 
+            if (activeTargets.length > 0 && !title.trim()) {
+                const noted = activeTargets.find((t) => t.note && t.note.trim());
+                if (noted?.note) {
+                    setTitle(noted.note.trim().slice(0, 120));
+                }
+            }
+
             setIsOpen(true);
-            triggerBackgroundScreenshot();
+
+            // Ditch automatic slow full-viewport screenshots when elements are already pinned & cropped individually.
+            if (activeTargets.length === 0 && !screenshotUrl) {
+                triggerBackgroundScreenshot();
+            } else {
+                setCapturingShot(false);
+                setShotTimeoutNote(null);
+            }
         },
-        [hidePickerOverlay, triggerBackgroundScreenshot],
+        [hidePickerOverlay, pickedTargets, screenshotUrl, title, triggerBackgroundScreenshot],
     );
 
     const stopVideoClip = useCallback(async () => {
@@ -543,6 +565,22 @@ export default function QaReporterHost({
         }, 1000);
     };
 
+    const syncPinnedOverlays = useCallback(() => {
+        pinnedBoxDomRefs.current.forEach((boxEl, uid) => {
+            const targetEl = pickedDomElementsRef.current.get(uid);
+            if (!targetEl || !document.contains(targetEl)) {
+                boxEl.style.opacity = '0';
+                return;
+            }
+            const rect = targetEl.getBoundingClientRect();
+            const outOfViewport = rect.bottom < -40 || rect.top > window.innerHeight + 40;
+            boxEl.style.opacity = outOfViewport ? '0' : '1';
+            boxEl.style.transform = `translate3d(${Math.round(rect.left)}px, ${Math.round(rect.top)}px, 0)`;
+            boxEl.style.width = `${Math.max(8, Math.round(rect.width))}px`;
+            boxEl.style.height = `${Math.max(8, Math.round(rect.height))}px`;
+        });
+    }, []);
+
     const handleSelectHoveredTarget = useCallback(
         (target: Element, copyOnly: boolean) => {
             const info = inspectDomElement(target);
@@ -557,22 +595,32 @@ export default function QaReporterHost({
                 return;
             }
 
-            if (multiPickMode) {
-                setPickedTargets((prev) => {
-                    const next = [...prev, info];
-                    setEditingTargetIdx(next.length - 1);
-                    return next;
-                });
-                return;
-            }
+            const uid = `qa-t-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            pickedDomElementsRef.current.set(uid, target);
+
+            const item: PickedTargetItem = {
+                ...info,
+                uid,
+                screenshot_data_url: null,
+            };
 
             setPickedTargets((prev) => {
-                const combined = prev.length > 0 ? [...prev, info] : [info];
-                openReportModal(combined);
-                return combined;
+                const next = [...prev, item];
+                setEditingTargetIdx(next.length - 1);
+                return next;
+            });
+
+            // Capture an individual component-cropped screenshot asynchronously without blocking clicks/typing.
+            void captureElementScreenshot(target).then((shot) => {
+                if (!shot) {
+                    return;
+                }
+                setPickedTargets((prev) =>
+                    prev.map((t) => (t.uid === uid ? { ...t, screenshot_data_url: shot } : t)),
+                );
             });
         },
-        [hidePickerOverlay, multiPickMode, openReportModal, showNotice],
+        [hidePickerOverlay, showNotice],
     );
 
     useEffect(() => {
@@ -737,6 +785,12 @@ export default function QaReporterHost({
             if (currentHoverElementRef.current) {
                 paintTargetOverlay(currentHoverElementRef.current);
             }
+            if (scrollSyncRafRef.current === null) {
+                scrollSyncRafRef.current = window.requestAnimationFrame(() => {
+                    scrollSyncRafRef.current = null;
+                    syncPinnedOverlays();
+                });
+            }
         };
 
         const handleWheel = (event: WheelEvent) => {
@@ -774,10 +828,16 @@ export default function QaReporterHost({
         window.addEventListener('resize', handleScrollOrResize, { passive: true });
         window.addEventListener('wheel', handleWheel, { capture: true, passive: false });
 
+        syncPinnedOverlays();
+
         return () => {
             if (rafIdRef.current !== null) {
                 window.cancelAnimationFrame(rafIdRef.current);
                 rafIdRef.current = null;
+            }
+            if (scrollSyncRafRef.current !== null) {
+                window.cancelAnimationFrame(scrollSyncRafRef.current);
+                scrollSyncRafRef.current = null;
             }
             document.removeEventListener('pointermove', handlePointerMove, true);
             document.removeEventListener('click', handleClick, true);
@@ -785,7 +845,7 @@ export default function QaReporterHost({
             window.removeEventListener('resize', handleScrollOrResize);
             window.removeEventListener('wheel', handleWheel, true);
         };
-    }, [handleSelectHoveredTarget, hidePickerOverlay, isPicking, paintTargetOverlay, stepTargetChild, stepTargetParent]);
+    }, [handleSelectHoveredTarget, hidePickerOverlay, isPicking, paintTargetOverlay, stepTargetChild, stepTargetParent, syncPinnedOverlays]);
 
     const drawImageToCanvas = useCallback((url: string) => {
         const canvas = canvasRef.current;
@@ -1009,11 +1069,12 @@ export default function QaReporterHost({
 
         setSubmitting(true);
         try {
+            const cleanTargets = pickedTargets.map(({ uid: _uid, ...rest }) => rest);
             const elementPayload =
-                pickedTargets.length > 0 || resolvedSelectedErrors.length > 0
+                cleanTargets.length > 0 || resolvedSelectedErrors.length > 0
                     ? {
-                          ...(pickedTargets[0] ?? {}),
-                          targets: pickedTargets,
+                          ...(cleanTargets[0] ?? {}),
+                          targets: cleanTargets,
                           selected_errors: resolvedSelectedErrors,
                       }
                     : null;
@@ -1069,8 +1130,11 @@ export default function QaReporterHost({
             setTitle('');
             setDescription('');
             setPickedTargets([]);
+            pickedDomElementsRef.current.clear();
+            pinnedBoxDomRefs.current.clear();
             setSelectedErrorItems([]);
-            setMultiPickMode(false);
+            setScreenshotUrl(null);
+            setStudioDraftUrl(null);
             setVideoDataUrl(null);
             setStudioOpen(false);
             setAnnotationHistory([]);
@@ -1178,13 +1242,16 @@ export default function QaReporterHost({
                 <span ref={badgeDimRef} className="shrink-0 text-slate-400" />
             </div>
 
-            {/* Pinned Multi-Targets with Inline Element Commenting */}
+            {/* Pinned Multi-Targets (scroll-synced 1px overlays with inline commenting) */}
             {isPicking &&
                 pickedTargets.map((item, idx) => {
-                    const boxLeft = Math.max(0, item.bounds.x);
-                    const boxTop = Math.max(0, item.bounds.y);
-                    const boxWidth = Math.max(8, item.bounds.width);
-                    const boxHeight = Math.max(8, item.bounds.height);
+                    const keyId = item.uid || `${item.selector}-${idx}`;
+                    const liveEl = item.uid ? pickedDomElementsRef.current.get(item.uid) : null;
+                    const rect = liveEl && document.contains(liveEl) ? liveEl.getBoundingClientRect() : null;
+                    const boxLeft = rect ? Math.round(rect.left) : Math.max(0, item.bounds.x);
+                    const boxTop = rect ? Math.round(rect.top) : Math.max(0, item.bounds.y);
+                    const boxWidth = rect ? Math.max(8, Math.round(rect.width)) : Math.max(8, item.bounds.width);
+                    const boxHeight = rect ? Math.max(8, Math.round(rect.height)) : Math.max(8, item.bounds.height);
                     const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1200;
                     const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
                     const showPopoverAbove = boxTop + boxHeight + 70 > viewportH;
@@ -1192,11 +1259,19 @@ export default function QaReporterHost({
                     const isEditing = editingTargetIdx === idx;
                     return (
                         <div
-                            key={`${item.selector}-${idx}`}
+                            key={keyId}
+                            ref={(el) => {
+                                if (el) {
+                                    pinnedBoxDomRefs.current.set(keyId, el);
+                                } else {
+                                    pinnedBoxDomRefs.current.delete(keyId);
+                                }
+                            }}
                             data-qa-reporter-ignore="true"
                             style={{
-                                left: boxLeft,
-                                top: boxTop,
+                                left: 0,
+                                top: 0,
+                                transform: `translate3d(${boxLeft}px, ${boxTop}px, 0)`,
                                 width: boxWidth,
                                 height: boxHeight,
                                 zIndex: isEditing ? 2147483645 : 2147483643,
@@ -1204,11 +1279,11 @@ export default function QaReporterHost({
                                 borderRadius: 0,
                                 backgroundColor: 'rgba(16, 185, 129, 0.05)',
                             }}
-                            className="pointer-events-none fixed"
+                            className="pointer-events-none fixed will-change-transform"
                         >
                             <div
                                 data-qa-reporter-ignore="true"
-                                className={`pointer-events-auto absolute -top-5 flex max-w-[260px] items-center gap-1 bg-emerald-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white ${
+                                className={`pointer-events-auto absolute -top-5 flex max-w-[280px] items-center gap-1 bg-emerald-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white ${
                                     alignPopoverRight ? 'right-0' : 'left-0'
                                 }`}
                             >
@@ -1225,11 +1300,20 @@ export default function QaReporterHost({
                                     <span className="max-w-[160px] truncate font-sans font-normal text-emerald-50">
                                         {item.note ? item.note : '+ comment'}
                                     </span>
+                                    {item.screenshot_data_url && (
+                                        <span className="text-[9px] text-emerald-200" title="Component snapshot captured">
+                                            [img]
+                                        </span>
+                                    )}
                                 </button>
                                 <button
                                     type="button"
                                     onClick={(e) => {
                                         e.stopPropagation();
+                                        if (item.uid) {
+                                            pickedDomElementsRef.current.delete(item.uid);
+                                            pinnedBoxDomRefs.current.delete(item.uid);
+                                        }
                                         setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
                                         setEditingTargetIdx((prev) => (prev === idx ? null : prev !== null && prev > idx ? prev - 1 : prev));
                                     }}
@@ -1272,7 +1356,7 @@ export default function QaReporterHost({
                                         onClick={() => setEditingTargetIdx(null)}
                                         className="bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
                                     >
-                                        Done
+                                        Save
                                     </button>
                                 </div>
                             )}
@@ -1280,16 +1364,16 @@ export default function QaReporterHost({
                     );
                 })}
 
-            {/* Interactive Picker Control Dock */}
+            {/* Streamlined Bottom Annotation & Target Dock */}
             {isPicking && (
                 <div
                     data-qa-reporter-ignore="true"
                     style={{ zIndex: 2147483647 }}
                     className="fixed bottom-5 left-1/2 -translate-x-1/2 flex flex-wrap items-center gap-2 rounded-2xl border border-blue-500/40 bg-slate-950/95 px-3.5 py-2 text-xs font-medium text-white shadow-2xl backdrop-blur"
                 >
-                    <Crosshair className="h-4 w-4 shrink-0 text-blue-400 animate-pulse" />
+                    <Crosshair className="h-4 w-4 shrink-0 text-blue-400" />
                     <span className="hidden md:inline text-slate-200">
-                        Click target · <kbd className="rounded bg-white/10 px-1 py-0.5 text-[10px]">↑/↓</kbd> parent ·{' '}
+                        Click elements to pin &amp; annotate · <kbd className="rounded bg-white/10 px-1 py-0.5 text-[10px]">↑/↓</kbd> parent ·{' '}
                         <kbd className="rounded bg-white/10 px-1 py-0.5 text-[10px]">F</kbd> freeze
                     </span>
                     {activeTargetLabel && (
@@ -1298,25 +1382,30 @@ export default function QaReporterHost({
                         </span>
                     )}
                     <div className="flex items-center gap-1 border-l border-white/15 pl-2">
-                        <button
-                            type="button"
-                            onClick={() => setMultiPickMode((prev) => !prev)}
-                            title="Queue multiple targets before opening modal"
-                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] cursor-pointer ${
-                                multiPickMode ? 'bg-emerald-600 text-white font-semibold' : 'bg-white/10 hover:bg-white/20'
-                            }`}
-                        >
-                            <span>Multi {multiPickMode ? 'ON' : 'OFF'}</span>
-                        </button>
                         {pickedTargets.length > 0 && (
-                            <button
-                                type="button"
-                                onClick={() => openReportModal()}
-                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold hover:bg-blue-500 cursor-pointer"
-                            >
-                                <Check className="h-3 w-3" />
-                                <span>Done ({pickedTargets.length})</span>
-                            </button>
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => openReportModal()}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                                >
+                                    <Check className="h-3 w-3" />
+                                    <span>Review &amp; Submit ({pickedTargets.length})</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setPickedTargets([]);
+                                        pickedDomElementsRef.current.clear();
+                                        pinnedBoxDomRefs.current.clear();
+                                        setEditingTargetIdx(null);
+                                    }}
+                                    title="Clear pinned targets"
+                                    className="rounded-lg bg-white/10 px-2 py-1 text-[11px] text-slate-300 hover:bg-white/20 cursor-pointer"
+                                >
+                                    Clear
+                                </button>
+                            </>
                         )}
                         <button
                             type="button"
@@ -1711,18 +1800,21 @@ export default function QaReporterHost({
                                                 onClick={() => {
                                                     setIsOpen(false);
                                                     setIsFrozen(false);
-                                                    setMultiPickMode(pickedTargets.length > 0);
                                                     setIsPicking(true);
                                                 }}
                                                 className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 font-semibold hover:bg-slate-100 cursor-pointer"
                                             >
                                                 <Crosshair className="h-3 w-3 text-blue-500" />
-                                                <span>{pickedTargets.length > 0 ? '+ Add Another Target' : 'Pick Target(s)'}</span>
+                                                <span>{pickedTargets.length > 0 ? '+ Add More Targets' : 'Pick Target(s)'}</span>
                                             </button>
                                             {pickedTargets.length > 0 && (
                                                 <button
                                                     type="button"
-                                                    onClick={() => setPickedTargets([])}
+                                                    onClick={() => {
+                                                        setPickedTargets([]);
+                                                        pickedDomElementsRef.current.clear();
+                                                        pinnedBoxDomRefs.current.clear();
+                                                    }}
                                                     className="text-slate-400 hover:text-rose-500 cursor-pointer"
                                                     title="Clear all targets"
                                                 >
@@ -1740,8 +1832,8 @@ export default function QaReporterHost({
                                         <div className="space-y-2">
                                             {pickedTargets.map((item, idx) => (
                                                 <div
-                                                    key={`${item.selector}-${idx}`}
-                                                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-1.5"
+                                                    key={item.uid || `${item.selector}-${idx}`}
+                                                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-2"
                                                 >
                                                     <div className="flex items-center justify-between gap-2">
                                                         <span className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400 truncate">
@@ -1750,14 +1842,27 @@ export default function QaReporterHost({
                                                         </span>
                                                         <button
                                                             type="button"
-                                                            onClick={() =>
-                                                                setPickedTargets((prev) => prev.filter((_, i) => i !== idx))
-                                                            }
+                                                            onClick={() => {
+                                                                if (item.uid) {
+                                                                    pickedDomElementsRef.current.delete(item.uid);
+                                                                    pinnedBoxDomRefs.current.delete(item.uid);
+                                                                }
+                                                                setPickedTargets((prev) => prev.filter((_, i) => i !== idx));
+                                                            }}
                                                             className="text-slate-400 hover:text-rose-500 cursor-pointer"
                                                         >
                                                             <X className="h-3.5 w-3.5" />
                                                         </button>
                                                     </div>
+                                                    {item.screenshot_data_url && (
+                                                        <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 p-1">
+                                                            <img
+                                                                src={item.screenshot_data_url}
+                                                                alt={`Component #${idx + 1}`}
+                                                                className="max-h-28 w-auto object-contain"
+                                                            />
+                                                        </div>
+                                                    )}
                                                     <input
                                                         type="text"
                                                         value={item.note || ''}
@@ -1776,90 +1881,105 @@ export default function QaReporterHost({
                                     )}
                                 </div>
 
-                                {/* Non-Blocking Screenshot Preview + Studio Launcher */}
-                                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-3.5 space-y-2.5">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <span className="font-semibold">Screenshot (or Ctrl+V paste)</span>
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                            {screenshotUrl && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setStudioDraftUrl(screenshotUrl);
-                                                        setAnnotationHistory([]);
-                                                        setPendingTextAnchor(null);
-                                                        setStudioOpen(true);
-                                                    }}
-                                                    className="inline-flex items-center gap-1 rounded-xl border border-blue-500/40 bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-500 cursor-pointer"
-                                                >
-                                                    <Pencil className="h-3 w-3" />
-                                                    <span>Annotate Studio</span>
-                                                </button>
-                                            )}
-                                            <button
-                                                type="button"
-                                                onClick={() => void handleCaptureTabScreen()}
-                                                title="Capture pixel-perfect live browser tab frame (works for video/canvas/iframes)"
-                                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 font-semibold hover:bg-slate-100 cursor-pointer"
-                                            >
-                                                <MonitorPlay className="h-3 w-3 text-emerald-500" />
-                                                <span>Capture Tab</span>
-                                            </button>
-                                            <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 font-semibold hover:bg-slate-100 cursor-pointer">
-                                                <Upload className="h-3 w-3" />
-                                                <span>Upload</span>
-                                                <input type="file" accept="image/*" className="hidden" onChange={handleFileUpload} />
-                                            </label>
-                                            {screenshotUrl && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setScreenshotUrl(null);
-                                                        setStudioDraftUrl(null);
-                                                    }}
-                                                    className="text-slate-400 hover:text-rose-500 cursor-pointer p-1"
-                                                >
-                                                    <Trash2 className="h-3.5 w-3.5" />
-                                                </button>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {capturingShot && (
-                                        <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2.5 text-[11px] text-slate-500">
-                                            <span className="inline-flex items-center gap-2">
-                                                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />
-                                                <span>Capturing page preview in background...</span>
+                                {/* Optional Full-Viewport Screenshot / Clip (Skipped automatically when components are cropped) */}
+                                {(pickedTargets.length === 0 || screenshotUrl || capturingShot) ? (
+                                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-3.5 space-y-2.5">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span className="font-semibold">
+                                                {pickedTargets.length > 0 ? 'Optional Full Page Screenshot' : 'Screenshot (or Ctrl+V paste)'}
                                             </span>
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    captureGenRef.current++;
-                                                    setCapturingShot(false);
-                                                }}
-                                                className="text-rose-500 font-semibold hover:underline cursor-pointer"
-                                            >
-                                                Skip
-                                            </button>
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                {screenshotUrl && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setStudioDraftUrl(screenshotUrl);
+                                                            setAnnotationHistory([]);
+                                                            setPendingTextAnchor(null);
+                                                            setStudioOpen(true);
+                                                        }}
+                                                        className="inline-flex items-center gap-1 rounded-xl border border-blue-500/40 bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                                                    >
+                                                        <Pencil className="h-3 w-3" />
+                                                        <span>Annotate Studio</span>
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void handleCaptureTabScreen()}
+                                                    title="Capture pixel-perfect live browser tab frame (works for video/canvas/iframes)"
+                                                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 font-semibold hover:bg-slate-100 cursor-pointer"
+                                                >
+                                                    <MonitorPlay className="h-3 w-3 text-emerald-500" />
+                                                    <span>Capture Tab</span>
+                                                </button>
+                                                <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 font-semibold hover:bg-slate-100 cursor-pointer">
+                                                    <Upload className="h-3 w-3" />
+                                                    <span>Upload</span>
+                                                    <input type="file" accept="image/*" className="hidden" onChange={handleFileUpload} />
+                                                </label>
+                                                {screenshotUrl && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setScreenshotUrl(null);
+                                                            setStudioDraftUrl(null);
+                                                        }}
+                                                        className="text-slate-400 hover:text-rose-500 cursor-pointer p-1"
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </button>
+                                                )}
+                                            </div>
                                         </div>
-                                    )}
 
-                                    {shotTimeoutNote && !screenshotUrl && !capturingShot && (
-                                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
-                                            {shotTimeoutNote}
-                                        </div>
-                                    )}
+                                        {capturingShot && (
+                                            <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2.5 text-[11px] text-slate-500">
+                                                <span className="inline-flex items-center gap-2">
+                                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />
+                                                    <span>Capturing page preview in background...</span>
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        captureGenRef.current++;
+                                                        setCapturingShot(false);
+                                                    }}
+                                                    className="text-rose-500 font-semibold hover:underline cursor-pointer"
+                                                >
+                                                    Skip
+                                                </button>
+                                            </div>
+                                        )}
 
-                                    {screenshotUrl && (
-                                        <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-black/5">
-                                            <img
-                                                src={screenshotUrl}
-                                                alt="Captured QA viewport"
-                                                className="h-auto max-h-48 w-full object-contain"
-                                            />
-                                        </div>
-                                    )}
-                                </div>
+                                        {shotTimeoutNote && !screenshotUrl && !capturingShot && (
+                                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                                                {shotTimeoutNote}
+                                            </div>
+                                        )}
+
+                                        {screenshotUrl && (
+                                            <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-black/5">
+                                                <img
+                                                    src={screenshotUrl}
+                                                    alt="Captured QA viewport"
+                                                    className="h-auto max-h-48 w-full object-contain"
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                        <span>Component crops attached directly — full-page capture skipped.</span>
+                                        <button
+                                            type="button"
+                                            onClick={triggerBackgroundScreenshot}
+                                            className="font-semibold text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+                                        >
+                                            + Capture Full Page
+                                        </button>
+                                    </div>
+                                )}
 
                                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                                     <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1">

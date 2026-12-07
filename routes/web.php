@@ -43,6 +43,7 @@ Route::middleware([EnsureQaEnabled::class, 'web'])
             Route::post('api/reports/{reportId}/comment', [QaReportController::class, 'comment'])->whereNumber('reportId')->name('api.reports.comment');
             Route::get('reports/{reportId}/prompt', [QaReportController::class, 'prompt'])->whereNumber('reportId')->name('reports.prompt');
             Route::get('reports/{reportId}/screenshot', [QaReportController::class, 'screenshot'])->whereNumber('reportId')->name('reports.screenshot');
+            Route::get('reports/{reportId}/target-screenshot/{index}', [QaReportController::class, 'targetScreenshot'])->whereNumber(['reportId', 'index'])->name('reports.target-screenshot');
             Route::get('reports/{reportId}/video', [QaReportController::class, 'video'])->whereNumber('reportId')->name('reports.video');
         });
     });

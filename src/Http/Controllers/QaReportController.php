@@ -225,6 +225,19 @@ class QaReportController extends Controller
         return Storage::disk($disk)->response($report->screenshot_path);
     }
 
+    public function targetScreenshot(int $reportId, int $index): StreamedResponse
+    {
+        $report = QaIssueReport::query()->findOrFail($reportId);
+        $targets = is_array($report->element_context) ? ($report->element_context['targets'] ?? null) : null;
+        $path = is_array($targets) && is_array($targets[$index] ?? null) ? ($targets[$index]['screenshot_path'] ?? null) : null;
+        abort_if(! is_string($path) || $path === '', 404);
+
+        $disk = (string) config('qa-reporter.storage_disk', 'local');
+        abort_unless(Storage::disk($disk)->exists($path), 404);
+
+        return Storage::disk($disk)->response($path);
+    }
+
     public function video(int $reportId): StreamedResponse
     {
         $report = QaIssueReport::query()->findOrFail($reportId);
