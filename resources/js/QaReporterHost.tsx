@@ -985,14 +985,19 @@ export default function QaReporterHost({
             }
         }
 
+        const resolvedSelectedErrors = selectedErrorItems.map((baseKey) => {
+            const match = allErrorChips.find((chip) => chip.baseKey === baseKey);
+            return match ? match.label : baseKey;
+        });
+
         setSubmitting(true);
         try {
             const elementPayload =
-                pickedTargets.length > 0 || selectedErrorItems.length > 0
+                pickedTargets.length > 0 || resolvedSelectedErrors.length > 0
                     ? {
                           ...(pickedTargets[0] ?? {}),
                           targets: pickedTargets,
-                          selected_errors: selectedErrorItems,
+                          selected_errors: resolvedSelectedErrors,
                       }
                     : null;
 
@@ -1040,7 +1045,7 @@ export default function QaReporterHost({
                 url: window.location.href,
                 component: currentComponent,
                 targets: pickedTargets,
-                selectedErrors: selectedErrorItems,
+                selectedErrors: resolvedSelectedErrors,
             });
 
             setSubmittedReceipt({ id, reference, prompt });
@@ -1072,9 +1077,31 @@ export default function QaReporterHost({
     const backgroundCount = backgroundCalls.length + recentErrors.filter((e) => e.tier === 'background').length;
     const guessedFile = guessEditorFileFromComponent(currentComponent);
 
-    const toggleErrorSelection = (errorKey: string) => {
+    const allErrorChips = (() => {
+        const chipMap = new Map<string, { baseKey: string; count: number; isBackground: boolean }>();
+        const addChip = (baseKey: string, count: number, isBackground: boolean) => {
+            const existing = chipMap.get(baseKey);
+            if (existing) {
+                existing.count += count;
+            } else {
+                chipMap.set(baseKey, { baseKey, count, isBackground });
+            }
+        };
+
+        actionableCalls.forEach((c) => addChip(`${c.method} ${c.url} (${c.status ?? 'ERR'})`, c.count ?? 1, false));
+        actionableConsole.forEach((e) => addChip(`Console ${e.level}: ${e.message.slice(0, 70)}`, e.count ?? 1, false));
+        backgroundCalls.forEach((c) => addChip(`[BG] ${c.method} ${c.url} (${c.status ?? 'ERR'})`, c.count ?? 1, true));
+
+        return Array.from(chipMap.values()).map((entry) => ({
+            baseKey: entry.baseKey,
+            label: `${entry.baseKey}${entry.count > 1 ? ` ×${entry.count}` : ''}`,
+            isBackground: entry.isBackground,
+        }));
+    })();
+
+    const toggleErrorSelection = (baseKey: string) => {
         setSelectedErrorItems((prev) =>
-            prev.includes(errorKey) ? prev.filter((item) => item !== errorKey) : [...prev, errorKey],
+            prev.includes(baseKey) ? prev.filter((item) => item !== baseKey) : [...prev, baseKey],
         );
     };
 
@@ -1482,38 +1509,26 @@ export default function QaReporterHost({
                                         </div>
 
                                         <div className="flex flex-wrap gap-1.5">
-                                            {[
-                                                ...actionableCalls.map(
-                                                    (c) =>
-                                                        `${c.method} ${c.url} (${c.status ?? 'ERR'})${(c.count ?? 1) > 1 ? ` ×${c.count}` : ''}`,
-                                                ),
-                                                ...actionableConsole.map(
-                                                    (e) => `Console ${e.level}: ${e.message.slice(0, 70)}${(e.count ?? 1) > 1 ? ` ×${e.count}` : ''}`,
-                                                ),
-                                                ...(showBackgroundErrors
-                                                    ? backgroundCalls.map(
-                                                          (c) =>
-                                                              `[BG] ${c.method} ${c.url} (${c.status ?? 'ERR'})${(c.count ?? 1) > 1 ? ` ×${c.count}` : ''}`,
-                                                      )
-                                                    : []),
-                                            ].map((errLabel) => {
-                                                const checked = selectedErrorItems.includes(errLabel);
-                                                return (
-                                                    <button
-                                                        key={errLabel}
-                                                        type="button"
-                                                        onClick={() => toggleErrorSelection(errLabel)}
-                                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] cursor-pointer ${
-                                                            checked
-                                                                ? 'border-rose-500 bg-rose-500 text-white font-semibold'
-                                                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
-                                                        }`}
-                                                    >
-                                                        <span>{checked ? '✓' : '+'}</span>
-                                                        <span className="max-w-[260px] truncate">{errLabel}</span>
-                                                    </button>
-                                                );
-                                            })}
+                                            {allErrorChips
+                                                .filter((chip) => showBackgroundErrors || !chip.isBackground)
+                                                .map((chip) => {
+                                                    const checked = selectedErrorItems.includes(chip.baseKey);
+                                                    return (
+                                                        <button
+                                                            key={chip.baseKey}
+                                                            type="button"
+                                                            onClick={() => toggleErrorSelection(chip.baseKey)}
+                                                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] cursor-pointer ${
+                                                                checked
+                                                                    ? 'border-rose-500 bg-rose-500 text-white font-semibold'
+                                                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                                                            }`}
+                                                        >
+                                                            <span>{checked ? '✓' : '+'}</span>
+                                                            <span className="max-w-[260px] truncate">{chip.label}</span>
+                                                        </button>
+                                                    );
+                                                })}
                                         </div>
                                     </div>
                                 )}
