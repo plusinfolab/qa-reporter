@@ -84,7 +84,22 @@ class QaReportService
         );
         $pageState['source_context'] = $sourceContext;
 
-        $backendTrace = $this->profiler->retrieveForRequestIds($primaryRequestId, $requestIds);
+        $includeTelemetry = array_key_exists('include_telemetry', $data) ? (bool) $data['include_telemetry'] : true;
+        $hasActionableConsole = array_filter(
+            $consoleErrors,
+            static fn (mixed $err): bool => is_array($err) && (($err['tier'] ?? '') !== 'background')
+        ) !== [];
+        $hasActionableNetwork = array_filter(
+            $networkCalls,
+            static fn (mixed $call): bool => is_array($call)
+                && (($call['tier'] ?? '') !== 'background')
+                && (((int) ($call['status'] ?? 0) >= 400) || (($call['ok'] ?? true) === false))
+        ) !== [];
+        $hasClientErrors = $hasActionableConsole || $hasActionableNetwork;
+
+        $backendTrace = $includeTelemetry || $hasClientErrors
+            ? $this->profiler->retrieveForRequestIds($primaryRequestId, $requestIds)
+            : null;
         if ($backendTrace !== null) {
             $pageState['backend_trace'] = $this->redactor->redactArray($backendTrace);
         }
@@ -154,7 +169,9 @@ class QaReportService
             'page_state' => $pageState,
             'console_errors' => $consoleErrors,
             'network_calls' => $networkCalls,
-            'server_log_excerpt' => $this->logExtractor->capture($primaryRequestId, $requestIds),
+            'server_log_excerpt' => ($includeTelemetry || $hasClientErrors || $backendTrace !== null)
+                ? $this->logExtractor->capture($primaryRequestId, $requestIds)
+                : null,
             'screenshot_path' => $screenshotPath,
             'video_path' => $videoPath,
         ]);
@@ -189,6 +206,7 @@ class QaReportService
         $component = trim((string) ($filters['component'] ?? ''));
         $search = trim((string) ($filters['search'] ?? ''));
         $resolvedBy = trim((string) ($filters['resolved_by'] ?? ''));
+        $assignedTo = trim((string) ($filters['assigned_to'] ?? ''));
         $resolvedAfter = $this->parseSinceFilter(isset($filters['resolved_after']) ? (string) $filters['resolved_after'] : null);
         $createdAfter = $this->parseSinceFilter(isset($filters['created_after']) ? (string) $filters['created_after'] : null);
         $sort = (string) ($filters['sort'] ?? 'latest');
@@ -199,6 +217,7 @@ class QaReportService
             ->when($category !== '' && $category !== 'all', fn ($q) => $q->where('category', $category))
             ->when($component !== '', fn ($q) => $q->where('inertia_component', 'like', '%'.$component.'%'))
             ->when($resolvedBy !== '', fn ($q) => $q->where('resolved_by', 'like', '%'.$resolvedBy.'%'))
+            ->when($assignedTo !== '', fn ($q) => $q->where('assigned_to', 'like', '%'.$assignedTo.'%'))
             ->when($resolvedAfter !== null, fn ($q) => $q->where('resolved_at', '>=', $resolvedAfter))
             ->when($createdAfter !== null, fn ($q) => $q->where('created_at', '>=', $createdAfter))
             ->when($search !== '', function ($q) use ($search): void {
@@ -210,8 +229,11 @@ class QaReportService
                         ->orWhere('inertia_component', 'like', $like)
                         ->orWhere('reporter_name', 'like', $like)
                         ->orWhere('reporter_email', 'like', $like)
+                        ->orWhere('assigned_to', 'like', $like)
                         ->orWhere('resolved_by', 'like', $like)
-                        ->orWhere('resolution_commit', 'like', $like);
+                        ->orWhere('resolution_branch', 'like', $like)
+                        ->orWhere('resolution_commit', 'like', $like)
+                        ->orWhere('resolution_pr', 'like', $like);
                 });
             });
 
@@ -395,24 +417,69 @@ class QaReportService
         string $actorType = 'triage',
     ): QaIssueReport {
         $oldStatus = $report->status;
-        $newStatus = isset($updates['status']) ? (string) $updates['status'] : $oldStatus;
+        $forceReopen = (bool) ($updates['reopen'] ?? false);
+        $newStatus = isset($updates['status'])
+            ? (string) $updates['status']
+            : ($forceReopen ? QaIssueReport::STATUS_OPEN : $oldStatus);
 
         $payload = [];
-        foreach (['status', 'severity', 'assigned_to', 'resolved_by', 'resolution_commit', 'resolution_notes'] as $field) {
+        $updatableFields = [
+            'status',
+            'severity',
+            'assigned_to',
+            'started_by',
+            'started_at',
+            'resolved_by',
+            'resolution_commit',
+            'resolution_branch',
+            'resolution_pr',
+            'resolution_notes',
+        ];
+        foreach ($updatableFields as $field) {
             if (array_key_exists($field, $updates) && $updates[$field] !== null) {
                 $payload[$field] = $updates[$field];
             }
         }
+        if ($forceReopen && ! isset($payload['status'])) {
+            $payload['status'] = QaIssueReport::STATUS_OPEN;
+        }
 
+        $closedStatuses = [QaIssueReport::STATUS_RESOLVED, QaIssueReport::STATUS_VERIFIED, QaIssueReport::STATUS_WONT_FIX];
+        $wasClosed = in_array($oldStatus, $closedStatuses, true);
         $isResolving = in_array($newStatus, [QaIssueReport::STATUS_RESOLVED, QaIssueReport::STATUS_VERIFIED], true);
+        $isReopening = ($wasClosed && in_array($newStatus, [QaIssueReport::STATUS_OPEN, QaIssueReport::STATUS_IN_PROGRESS], true))
+            || ($forceReopen && in_array($newStatus, [QaIssueReport::STATUS_OPEN, QaIssueReport::STATUS_IN_PROGRESS], true));
+
+        if ($newStatus === QaIssueReport::STATUS_IN_PROGRESS) {
+            if ($report->started_at === null && empty($payload['started_at'])) {
+                $payload['started_at'] = now();
+            }
+            if (empty($report->started_by) && empty($payload['started_by'])) {
+                $payload['started_by'] = ! empty($payload['assigned_to']) ? $payload['assigned_to'] : $actorName;
+            }
+        }
+
         if ($isResolving && $report->resolved_at === null) {
             $payload['resolved_at'] = now();
-            if (empty($payload['resolved_by']) && empty($report->resolved_by)) {
+            if (empty($payload['resolved_by'])) {
                 $payload['resolved_by'] = $actorName;
             }
+        } elseif ($isReopening) {
+            $payload['resolved_at'] = null;
+            $payload['reopened_count'] = (int) ($report->reopened_count ?? 0) + 1;
+            $payload['last_reopened_at'] = now();
         } elseif (! $isResolving && array_key_exists('status', $updates) && $newStatus === QaIssueReport::STATUS_OPEN) {
             $payload['resolved_at'] = null;
         }
+
+        $previousSnapshot = $isReopening
+            ? array_filter([
+                'previous_commit' => $report->resolution_commit,
+                'previous_branch' => $report->resolution_branch,
+                'previous_pr' => $report->resolution_pr,
+                'previous_resolved_by' => $report->resolved_by,
+            ], static fn (mixed $v): bool => $v !== null && $v !== '')
+            : [];
 
         if ($payload !== []) {
             $report->fill($payload);
@@ -420,20 +487,29 @@ class QaReportService
         }
 
         $note = trim((string) ($updates['comment'] ?? $updates['resolution_notes'] ?? ''));
-        $eventType = $oldStatus !== $newStatus ? 'status_changed' : 'note_added';
+        $eventType = $isReopening
+            ? 'reopened'
+            : ($oldStatus !== $newStatus ? 'status_changed' : 'note_added');
 
         QaIssueEvent::query()->create([
             'qa_issue_report_id' => $report->id,
             'event_type' => $eventType,
             'actor_name' => $actorName,
             'actor_type' => $actorType,
-            'note' => $note !== '' ? $note : ($oldStatus !== $newStatus ? "Status updated from {$oldStatus} to {$newStatus}." : 'Updated issue metadata.'),
-            'meta' => array_filter([
+            'note' => $note !== ''
+                ? $note
+                : ($isReopening
+                    ? "Reopened from {$oldStatus} to {$newStatus}."
+                    : ($oldStatus !== $newStatus ? "Status updated from {$oldStatus} to {$newStatus}." : 'Updated issue metadata.')),
+            'meta' => array_merge($previousSnapshot, array_filter([
                 'from_status' => $oldStatus !== $newStatus ? $oldStatus : null,
                 'to_status' => $oldStatus !== $newStatus ? $newStatus : null,
                 'assigned_to' => $updates['assigned_to'] ?? null,
+                'started_by' => $payload['started_by'] ?? ($updates['started_by'] ?? null),
+                'resolution_branch' => $updates['resolution_branch'] ?? null,
                 'resolution_commit' => $updates['resolution_commit'] ?? null,
-            ], static fn (mixed $v): bool => $v !== null && $v !== ''),
+                'resolution_pr' => $updates['resolution_pr'] ?? null,
+            ], static fn (mixed $v): bool => $v !== null && $v !== '')),
         ]);
 
         $fresh = $report->fresh(['events']) ?? $report;
@@ -443,6 +519,24 @@ class QaReportService
         }
 
         return $fresh;
+    }
+
+    /**
+     * Detect local git HEAD commit, branch, and author when running on a dev workstation.
+     *
+     * @return array{branch: ?string, commit: ?string, author: ?string}
+     */
+    public function detectGitContext(): array
+    {
+        $branch = trim((string) @shell_exec('git rev-parse --abbrev-ref HEAD 2>/dev/null'));
+        $commit = trim((string) @shell_exec('git rev-parse --short HEAD 2>/dev/null'));
+        $author = trim((string) @shell_exec('git config user.name 2>/dev/null'));
+
+        return [
+            'branch' => $branch !== '' && $branch !== 'HEAD' ? $branch : null,
+            'commit' => $commit !== '' && preg_match('/^[0-9a-f]{6,40}$/i', $commit) === 1 ? $commit : null,
+            'author' => $author !== '' ? $author : null,
+        ];
     }
 
     public function addComment(

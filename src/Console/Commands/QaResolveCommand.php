@@ -12,8 +12,10 @@ class QaResolveCommand extends Command
         {identifier : Report ID or reference (e.g. QA-0001)}
         {--status=resolved : Target status (resolved, verified, in_progress, wont_fix, open)}
         {--note= : Resolution summary or fix notes}
+        {--branch= : Git branch name}
+        {--pr= : Pull Request reference (e.g. PR #2268)}
         {--commit= : Git commit hash or PR reference}
-        {--git : Auto-detect current git HEAD short SHA when --commit is omitted}
+        {--git : Auto-detect current git branch and HEAD short SHA when omitted}
         {--by= : Name of resolver recorded in accountability audit}';
 
     protected $description = 'Update a QA report status and record resolution accountability.';
@@ -28,30 +30,28 @@ class QaResolveCommand extends Command
         }
 
         $report = $service->findByIdentifier((string) $this->argument('identifier'));
+        $git = $this->option('git') ? $service->detectGitContext() : ['branch' => null, 'commit' => null, 'author' => null];
 
         $actor = trim((string) ($this->option('by') ?? ''));
         if ($actor === '') {
-            $gitAuthor = trim((string) @shell_exec('git config user.name 2>/dev/null'));
-            $actor = $gitAuthor !== '' ? $gitAuthor : 'AI Agent';
+            $actor = $git['author'] ?: 'AI Agent';
         }
 
-        $commit = $this->option('commit');
-        if (($commit === null || $commit === '') && $this->option('git')) {
-            $sha = trim((string) @shell_exec('git rev-parse --short HEAD 2>/dev/null'));
-            if ($sha !== '' && preg_match('/^[0-9a-f]{6,40}$/i', $sha) === 1) {
-                $commit = $sha;
-            }
-        }
+        $commit = $this->option('commit') ?: $git['commit'];
+        $branch = $this->option('branch') ?: $git['branch'];
 
         $updated = $service->updateReport($report, [
             'status' => $status,
             'resolved_by' => $actor,
+            'resolution_branch' => $branch,
             'resolution_commit' => $commit,
+            'resolution_pr' => $this->option('pr'),
             'resolution_notes' => $this->option('note'),
         ], $actor, 'cli_agent');
 
+        $branchLabel = $updated->resolution_branch ? " ({$updated->resolution_branch})" : '';
         $commitLabel = $updated->resolution_commit ? " @ {$updated->resolution_commit}" : '';
-        $this->info("Updated {$updated->reference} -> {$updated->status} (by {$actor}{$commitLabel}).");
+        $this->info("Updated {$updated->reference} -> {$updated->status} (by {$actor}{$branchLabel}{$commitLabel}).");
 
         return self::SUCCESS;
     }

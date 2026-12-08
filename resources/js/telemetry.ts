@@ -143,6 +143,18 @@ function classifyNetworkFailure(entry: Pick<CapturedNetworkCall, 'method' | 'url
         return 'background';
     }
 
+    // Aborted or blocked external third-party calls (e.g. reCAPTCHA / analytics iframes) are background noise.
+    if (status === 0 && typeof window !== 'undefined') {
+        try {
+            const parsedUrl = new URL(entry.url, window.location.origin);
+            if (parsedUrl.host && parsedUrl.host !== window.location.host) {
+                return 'background';
+            }
+        } catch {
+            // Keep default classification for malformed URLs.
+        }
+    }
+
     const isStaticAsset = /\.(svg|png|jpe?g|webp|gif|ico|woff2?|ttf|map)(\?|$)/i.test(lowerUrl)
         || /fonts\.googleapis|fonts\.gstatic|cdnfonts|googletagmanager|google-analytics|clarity\.ms|hotjar/i.test(lowerUrl);
 

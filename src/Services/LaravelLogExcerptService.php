@@ -54,6 +54,9 @@ class LaravelLogExcerptService
 
         if ($matched === []) {
             $matched = $this->extractRecentErrorLines($tailLines, $maxLines);
+            if ($matched !== []) {
+                array_unshift($matched, '[Fallback: recent app log errors — no entries matched request_id]');
+            }
         } else {
             $matched = array_slice($matched, -$maxLines);
         }

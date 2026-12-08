@@ -14,6 +14,7 @@ use SkillBloomer\QaReporter\Mcp\Tools\CommentQaIssueTool;
 use SkillBloomer\QaReporter\Mcp\Tools\GetQaIssueTool;
 use SkillBloomer\QaReporter\Mcp\Tools\ListQaIssuesTool;
 use SkillBloomer\QaReporter\Mcp\Tools\QaStatsTool;
+use SkillBloomer\QaReporter\Mcp\Tools\ReopenQaIssueTool;
 use SkillBloomer\QaReporter\Mcp\Tools\ResolveQaIssueTool;
 use SkillBloomer\QaReporter\Mcp\Tools\SearchQaByFileTool;
 
@@ -33,6 +34,7 @@ class QaReporterMcpServer extends Server
         ClaimQaIssueTool::class,
         CommentQaIssueTool::class,
         ResolveQaIssueTool::class,
+        ReopenQaIssueTool::class,
     ];
 
     /**

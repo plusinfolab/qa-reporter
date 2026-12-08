@@ -63,10 +63,16 @@ class QaIssueReport extends Model
         'screenshot_path',
         'video_path',
         'assigned_to',
+        'started_by',
+        'started_at',
         'resolved_by',
         'resolution_commit',
+        'resolution_branch',
+        'resolution_pr',
         'resolution_notes',
         'resolved_at',
+        'reopened_count',
+        'last_reopened_at',
     ];
 
     /**
@@ -78,12 +84,15 @@ class QaIssueReport extends Model
             'reporter_user_id' => 'integer',
             'effective_owner_id' => 'integer',
             'occurrence_count' => 'integer',
+            'reopened_count' => 'integer',
             'device_context' => 'array',
             'element_context' => 'array',
             'page_state' => 'array',
             'console_errors' => 'array',
             'network_calls' => 'array',
+            'started_at' => 'datetime',
             'resolved_at' => 'datetime',
+            'last_reopened_at' => 'datetime',
         ];
     }
 
@@ -183,6 +192,19 @@ class QaIssueReport extends Model
             '- **URL:** '.$this->page_url,
         ];
 
+        $lifecycleParts = array_filter([
+            $this->assigned_to ? "assigned={$this->assigned_to}" : null,
+            $this->started_by ? "started_by={$this->started_by}" : null,
+            $this->resolution_branch ? "branch=`{$this->resolution_branch}`" : null,
+            $this->resolution_commit ? "commit=`{$this->resolution_commit}`" : null,
+            $this->resolution_pr ? "pr=`{$this->resolution_pr}`" : null,
+            $this->resolved_by ? "resolved_by={$this->resolved_by}" : null,
+            ($this->reopened_count ?? 0) > 0 ? "reopened=×{$this->reopened_count}" : null,
+        ]);
+        if ($lifecycleParts !== []) {
+            $lines[] = '- **Lifecycle:** '.implode(' · ', $lifecycleParts);
+        }
+
         if ($this->inertia_component) {
             $lines[] = '- **Inertia Component:** `'.$this->inertia_component.'`';
         }
@@ -228,46 +250,6 @@ class QaIssueReport extends Model
             }
         }
 
-        $sourceContext = is_array($this->page_state) && is_array($this->page_state['source_context'] ?? null)
-            ? $this->page_state['source_context']
-            : [];
-        if ($sourceContext !== []) {
-            $lines[] = '';
-            $lines[] = '## Editor Source Files & Code Locations';
-            if (! empty($sourceContext['debug_source'])) {
-                $lines[] = '- **Exact JSX Tag:** `'.$sourceContext['debug_source'].'`';
-            }
-            $matchedList = is_array($sourceContext['matched_components'] ?? null) && $sourceContext['matched_components'] !== []
-                ? $sourceContext['matched_components']
-                : (! empty($sourceContext['matched_component']['file']) ? [$sourceContext['matched_component']] : []);
-
-            foreach ($matchedList as $m) {
-                $idxLabel = isset($m['target_index']) ? '#'.$m['target_index'].' ' : '';
-                $noteLabel = ! empty($m['note']) ? " — _{$m['note']}_" : '';
-                $lines[] = '- **Pinpointed '.$idxLabel.'File:** `'.$m['file'].':'.$m['line'].'`'.$noteLabel;
-            }
-            if (! empty($sourceContext['frontend_page'])) {
-                $lines[] = '- **Frontend Page Entry:** `'.$sourceContext['frontend_page'].'`';
-            }
-            if (! empty($sourceContext['related_components']) && is_array($sourceContext['related_components'])) {
-                $lines[] = '- **Related Target Components:** `'.implode('`, `', array_slice($sourceContext['related_components'], 0, 5)).'`';
-            }
-            if (! empty($sourceContext['frontend_layout'])) {
-                $lines[] = '- **Layout:** `'.$sourceContext['frontend_layout'].'`';
-            }
-            if (! empty($sourceContext['backend_controller']['file'])) {
-                $ctrl = $sourceContext['backend_controller'];
-                $lines[] = '- **Backend Controller:** `'.$ctrl['file'].':'.$ctrl['start_line'].'-'.$ctrl['end_line'].'` (`'.$ctrl['action'].'`)';
-            }
-            foreach ($matchedList as $m) {
-                if (! empty($m['snippet'])) {
-                    $lines[] = '```tsx';
-                    $lines[] = $m['snippet'];
-                    $lines[] = '```';
-                }
-            }
-        }
-
         $targets = [];
         if (is_array($this->element_context)) {
             $rawTargets = is_array($this->element_context['targets'] ?? null) && $this->element_context['targets'] !== []
@@ -283,6 +265,20 @@ class QaIssueReport extends Model
                 $line = '#'.($idx + 1).' `<'.($t['tag'] ?? 'el').'>` (`'.$compChain.'`) · selector: `'.$t['selector'].'`';
                 if (! empty($t['text'])) {
                     $line .= ' · text: "'.$t['text'].'"';
+                }
+                if (! empty($t['layout']) && is_array($t['layout'])) {
+                    $ly = $t['layout'];
+                    $layoutParts = array_filter([
+                        ! empty($ly['quadrant']) ? 'pos='.$ly['quadrant'].(! empty($ly['viewport']) ? ' of '.$ly['viewport'] : '') : null,
+                        ! empty($ly['parent_display']) ? 'parent='.$ly['parent_display'].(! empty($ly['parent_justify']) ? '(justify='.$ly['parent_justify'].')' : '') : null,
+                        ! empty($ly['css']) && is_array($ly['css']) ? implode(' ', array_filter([
+                            ! empty($ly['css']['height']) ? 'h='.$ly['css']['height'] : null,
+                            ! empty($ly['css']['border_radius']) ? 'r='.$ly['css']['border_radius'] : null,
+                        ])) : null,
+                    ]);
+                    if ($layoutParts !== []) {
+                        $line .= ' · layout: `'.implode(' · ', $layoutParts).'`';
+                    }
                 }
                 if (! empty($t['control_state']) && is_array($t['control_state'])) {
                     $cs = $t['control_state'];
@@ -304,6 +300,48 @@ class QaIssueReport extends Model
                 $targets[] = $line;
             }
         }
+
+        $pageHost = (string) (parse_url($this->page_url, PHP_URL_HOST) ?? '');
+        $failedCalls = array_values(array_filter(
+            (array) ($this->network_calls ?? []),
+            static function (mixed $call) use ($pageHost): bool {
+                if (! is_array($call)) {
+                    return false;
+                }
+                $status = (int) ($call['status'] ?? 0);
+                $isFailure = ($status >= 400) || (($call['ok'] ?? true) === false);
+                if (! $isFailure) {
+                    return false;
+                }
+                // Suppress third-party aborted HTTP 0 calls (e.g. reCAPTCHA/analytics iframe teardown).
+                $callHost = (string) (parse_url((string) ($call['url'] ?? ''), PHP_URL_HOST) ?? '');
+                if ($status === 0 && $callHost !== '' && $pageHost !== '' && strcasecmp($callHost, $pageHost) !== 0 && ($call['tier'] ?? '') !== 'critical') {
+                    return false;
+                }
+
+                return true;
+            }
+        ));
+
+        $errsToShow = [];
+        if (! empty($this->console_errors)) {
+            $nonBgErrors = array_values(array_filter((array) $this->console_errors, static fn (mixed $e): bool => is_array($e) && ($e['tier'] ?? '') !== 'background'));
+            $errsToShow = $nonBgErrors !== [] ? $nonBgErrors : array_slice((array) $this->console_errors, -5);
+        }
+
+        $backendTrace = is_array($this->page_state) && is_array($this->page_state['backend_trace'] ?? null)
+            ? $this->page_state['backend_trace']
+            : [];
+        $hasBackendAnomalies = ! empty($backendTrace['exceptions']) || ! empty($backendTrace['n_plus_one_warnings']) || ! empty($backendTrace['watchdog_alerts']);
+        $slowQueries = array_values(array_filter((array) ($backendTrace['notable_queries'] ?? []), static fn (mixed $q): bool => is_array($q) && ! empty($q['slow'])));
+
+        $sourceContext = is_array($this->page_state) && is_array($this->page_state['source_context'] ?? null)
+            ? $this->page_state['source_context']
+            : [];
+        $matchedList = is_array($sourceContext['matched_components'] ?? null) && $sourceContext['matched_components'] !== []
+            ? $sourceContext['matched_components']
+            : (! empty($sourceContext['matched_component']['file']) ? [$sourceContext['matched_component']] : []);
+
         if ($targets !== []) {
             $lines[] = '';
             $lines[] = '## Selected Targets';
@@ -312,10 +350,53 @@ class QaIssueReport extends Model
             }
         }
 
-        $failedCalls = array_values(array_filter(
-            (array) ($this->network_calls ?? []),
-            static fn (mixed $call): bool => is_array($call) && (((int) ($call['status'] ?? 0) >= 400) || (($call['ok'] ?? true) === false))
-        ));
+        $frontendLocationLines = [];
+        $referenceLocationLines = [];
+        if ($sourceContext !== []) {
+            if (! empty($sourceContext['debug_source'])) {
+                $frontendLocationLines[] = '- **Exact JSX Tag:** `'.$sourceContext['debug_source'].'`';
+            }
+            foreach ($matchedList as $m) {
+                $idxLabel = isset($m['target_index']) ? '#'.$m['target_index'].' ' : '';
+                $noteLabel = ! empty($m['note']) ? " — _{$m['note']}_" : '';
+                $frontendLocationLines[] = '- **Pinpointed '.$idxLabel.'File:** `'.$m['file'].':'.$m['line'].'`'.$noteLabel;
+            }
+            if (! empty($sourceContext['frontend_page'])) {
+                $frontendLocationLines[] = '- **Frontend Page Entry:** `'.$sourceContext['frontend_page'].'`';
+            }
+            if (! empty($sourceContext['related_components']) && is_array($sourceContext['related_components'])) {
+                $frontendLocationLines[] = '- **Related Target Components:** `'.implode('`, `', array_slice($sourceContext['related_components'], 0, 5)).'`';
+            }
+            if (! empty($sourceContext['frontend_layout'])) {
+                $referenceLocationLines[] = '- **Layout:** `'.$sourceContext['frontend_layout'].'`';
+            }
+            if (! empty($sourceContext['backend_controller']['file'])) {
+                $ctrl = $sourceContext['backend_controller'];
+                $referenceLocationLines[] = '- **Backend Controller:** `'.$ctrl['file'].':'.$ctrl['start_line'].'-'.$ctrl['end_line'].'` (`'.$ctrl['action'].'`)';
+            }
+        }
+
+        $hasErrorSignals = $failedCalls !== [] || $errsToShow !== [] || $hasBackendAnomalies || $slowQueries !== [];
+        if ($frontendLocationLines !== [] || (! $hasErrorSignals && $referenceLocationLines !== [])) {
+            $lines[] = '';
+            $lines[] = '## Editor Source Files & Code Locations';
+            foreach ($frontendLocationLines as $l) {
+                $lines[] = $l;
+            }
+            foreach ($matchedList as $m) {
+                if (! empty($m['snippet'])) {
+                    $lines[] = '```tsx';
+                    $lines[] = $m['snippet'];
+                    $lines[] = '```';
+                }
+            }
+            if ($hasErrorSignals) {
+                foreach ($referenceLocationLines as $l) {
+                    $lines[] = $l;
+                }
+            }
+        }
+
         if ($failedCalls !== []) {
             $nonBg = array_values(array_filter($failedCalls, static fn (array $c): bool => ($c['tier'] ?? '') !== 'background'));
             $callsToInclude = $nonBg !== [] ? $nonBg : array_slice($failedCalls, -5);
@@ -331,27 +412,18 @@ class QaIssueReport extends Model
             }
         }
 
-        if (! empty($this->console_errors)) {
-            $nonBgErrors = array_values(array_filter((array) $this->console_errors, static fn (mixed $e): bool => is_array($e) && ($e['tier'] ?? '') !== 'background'));
-            $errsToShow = $nonBgErrors !== [] ? $nonBgErrors : array_slice((array) $this->console_errors, -5);
-            if ($errsToShow !== []) {
-                $lines[] = '';
-                $lines[] = '## Console Errors & Exceptions';
-                foreach ($errsToShow as $err) {
-                    if (! is_array($err)) {
-                        continue;
-                    }
-                    $cnt = (int) ($err['count'] ?? 1) > 1 ? ' (×'.$err['count'].')' : '';
-                    $lines[] = '- **'.strtoupper((string) ($err['level'] ?? 'error')).'**'.$cnt.': `'.mb_strimwidth((string) ($err['message'] ?? ''), 0, 320, '…').'`';
+        if ($errsToShow !== []) {
+            $lines[] = '';
+            $lines[] = '## Console Errors & Exceptions';
+            foreach ($errsToShow as $err) {
+                if (! is_array($err)) {
+                    continue;
                 }
+                $cnt = (int) ($err['count'] ?? 1) > 1 ? ' (×'.$err['count'].')' : '';
+                $lines[] = '- **'.strtoupper((string) ($err['level'] ?? 'error')).'**'.$cnt.': `'.mb_strimwidth((string) ($err['message'] ?? ''), 0, 320, '…').'`';
             }
         }
 
-        $backendTrace = is_array($this->page_state) && is_array($this->page_state['backend_trace'] ?? null)
-            ? $this->page_state['backend_trace']
-            : [];
-        $hasBackendAnomalies = ! empty($backendTrace['exceptions']) || ! empty($backendTrace['n_plus_one_warnings']);
-        $slowQueries = array_values(array_filter((array) ($backendTrace['notable_queries'] ?? []), static fn (mixed $q): bool => is_array($q) && ! empty($q['slow'])));
         if ($hasBackendAnomalies || $slowQueries !== []) {
             $lines[] = '';
             $lines[] = '## Backend SQL & Exception Trace';
@@ -359,6 +431,7 @@ class QaIssueReport extends Model
             $lines[] = (string) json_encode(array_filter([
                 'exceptions' => $backendTrace['exceptions'] ?? null,
                 'n_plus_one_warnings' => $backendTrace['n_plus_one_warnings'] ?? null,
+                'watchdog_alerts' => $backendTrace['watchdog_alerts'] ?? null,
                 'slow_queries' => $slowQueries ?: null,
             ]), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
             $lines[] = '```';
@@ -367,6 +440,7 @@ class QaIssueReport extends Model
         $hasServerFailures = ! empty($backendTrace['exceptions'])
             || array_filter($failedCalls, static fn (array $c): bool => (int) ($c['status'] ?? 0) >= 500) !== [];
         if ($this->server_log_excerpt) {
+            $isFallbackExcerpt = str_starts_with($this->server_log_excerpt, '[Fallback:');
             $relevantLines = array_values(array_filter(
                 explode("\n", $this->server_log_excerpt),
                 fn (string $l): bool => ($this->request_id && str_contains($l, $this->request_id))
@@ -376,7 +450,7 @@ class QaIssueReport extends Model
             if (! $isPureInfoLog && ($relevantLines !== [] || $hasServerFailures)) {
                 $excerpt = $relevantLines !== [] ? implode("\n", array_slice($relevantLines, -15)) : mb_strimwidth($this->server_log_excerpt, 0, 1200, '…');
                 $lines[] = '';
-                $lines[] = '## Laravel Error Log Excerpt';
+                $lines[] = $isFallbackExcerpt ? '## Laravel Error Log Excerpt (Fallback: recent app errors)' : '## Laravel Error Log Excerpt';
                 $lines[] = '```log';
                 $lines[] = $excerpt;
                 $lines[] = '```';
@@ -396,6 +470,14 @@ class QaIssueReport extends Model
                 $lines[] = '';
                 $lines[] = '## User Action Breadcrumbs';
                 $lines[] = implode(' -> ', $compactTrail);
+            }
+        }
+
+        if (! $hasErrorSignals && $referenceLocationLines !== []) {
+            $lines[] = '';
+            $lines[] = '## Backend & Layout Reference Context';
+            foreach ($referenceLocationLines as $l) {
+                $lines[] = $l;
             }
         }
 

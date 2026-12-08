@@ -128,6 +128,7 @@ class QaReportController extends Controller
             'severity' => $request->query('severity'),
             'category' => $request->query('category'),
             'component' => $request->query('component'),
+            'assigned_to' => $request->query('assigned_to'),
             'resolved_by' => $request->query('resolved_by'),
             'resolved_after' => $request->query('resolved_after'),
             'created_after' => $request->query('created_after'),
@@ -158,15 +159,50 @@ class QaReportController extends Controller
     public function update(UpdateQaReportRequest $request, int $reportId): JsonResponse
     {
         $report = QaIssueReport::query()->findOrFail($reportId);
+        $validated = $request->validated();
         $actor = $this->gate->resolveReporter($request);
-        $actorName = $actor['name'] ?? $actor['email'] ?? 'QA Developer';
+        $actorOverride = ! empty($validated['actor_name']) && is_string($validated['actor_name']) ? trim($validated['actor_name']) : null;
+        $actorName = $actorOverride ?? $actor['name'] ?? $actor['email'] ?? 'QA Developer';
         $actorType = $actor['guard'] ?? ($this->gate->hasValidApiToken($request) ? 'agent_api' : 'triage_session');
 
-        $updated = $this->service->updateReport($report, $request->validated(), $actorName, $actorType);
+        $updated = $this->service->updateReport($report, $validated, $actorName, $actorType);
         $updated->load('events');
 
         return response()->json([
             'status' => 'updated',
+            'report' => $updated,
+            'screenshot_url' => $updated->screenshotUrl(),
+            'video_url' => $updated->videoUrl(),
+            'agent_markdown' => $updated->toAgentMarkdown(),
+        ]);
+    }
+
+    public function reopen(Request $request, int $reportId): JsonResponse
+    {
+        $report = QaIssueReport::query()->findOrFail($reportId);
+        $validated = $request->validate([
+            'status' => ['nullable', 'string', 'in:open,in_progress'],
+            'note' => ['nullable', 'string', 'max:3000'],
+            'reopened_by' => ['nullable', 'string', 'max:120'],
+            'assigned_to' => ['nullable', 'string', 'max:120'],
+            'resolution_branch' => ['nullable', 'string', 'max:150'],
+        ]);
+
+        $actor = $this->gate->resolveReporter($request);
+        $actorName = trim((string) ($validated['reopened_by'] ?? '')) ?: ($actor['name'] ?? $actor['email'] ?? 'QA Developer');
+        $actorType = $actor['guard'] ?? ($this->gate->hasValidApiToken($request) ? 'agent_api' : 'triage_session');
+
+        $updated = $this->service->updateReport($report, [
+            'status' => $validated['status'] ?? QaIssueReport::STATUS_OPEN,
+            'reopen' => true,
+            'assigned_to' => $validated['assigned_to'] ?? null,
+            'resolution_branch' => $validated['resolution_branch'] ?? null,
+            'comment' => $validated['note'] ?? null,
+        ], $actorName, $actorType);
+        $updated->load('events');
+
+        return response()->json([
+            'status' => 'reopened',
             'report' => $updated,
             'screenshot_url' => $updated->screenshotUrl(),
             'video_url' => $updated->videoUrl(),
@@ -192,10 +228,12 @@ class QaReportController extends Controller
         $report = QaIssueReport::query()->findOrFail($reportId);
         $validated = $request->validate([
             'comment' => ['required', 'string', 'min:2', 'max:3000'],
+            'author' => ['nullable', 'string', 'max:120'],
         ]);
 
         $actor = $this->gate->resolveReporter($request);
-        $actorName = $actor['name'] ?? $actor['email'] ?? 'QA Developer';
+        $authorOverride = ! empty($validated['author']) && is_string($validated['author']) ? trim($validated['author']) : null;
+        $actorName = $authorOverride ?? $actor['name'] ?? $actor['email'] ?? 'QA Developer';
         $actorType = $actor['guard'] ?? ($this->gate->hasValidApiToken($request) ? 'agent_api' : 'triage_session');
 
         $event = $this->service->addComment($report, $validated['comment'], $actorName, $actorType);

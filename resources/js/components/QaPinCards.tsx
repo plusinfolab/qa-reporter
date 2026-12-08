@@ -18,6 +18,16 @@ export interface PinTargetRecord {
         validation_message?: string | null;
         form_invalid_fields?: string[];
     } | null;
+    layout?: {
+        viewport?: string;
+        quadrant?: string;
+        parent_display?: string;
+        parent_flex_dir?: string;
+        parent_justify?: string;
+        parent_gap?: string;
+        parent_bounds?: { x: number; y: number; width: number; height: number };
+        css?: { height?: string; border_radius?: string; font_size?: string; display?: string };
+    } | null;
 }
 
 export interface PinMatchedCodeRecord {
@@ -96,6 +106,16 @@ export default function QaPinCards({
                                     {target.bounds && (
                                         <span className="font-mono text-[10px] text-slate-400">
                                             {target.bounds.width}×{target.bounds.height}
+                                        </span>
+                                    )}
+                                    {target.layout?.quadrant && (
+                                        <span
+                                            title={`Viewport ${target.layout.viewport || ''}${target.layout.parent_display ? ` · parent ${target.layout.parent_display}` : ''}`}
+                                            className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                                        >
+                                            {target.layout.quadrant}
+                                            {target.layout.parent_justify ? ` · ${target.layout.parent_justify}` : ''}
+                                            {target.layout.css?.border_radius ? ` · r:${target.layout.css.border_radius}` : ''}
                                         </span>
                                     )}
                                     {target.control_state?.disabled && (

@@ -73,6 +73,7 @@ export default function QaReporterHost({
     const [hasSavedDraft, setHasSavedDraft] = useState(false);
     const [selectedErrorItems, setSelectedErrorItems] = useState<string[]>([]);
     const [showBackgroundErrors, setShowBackgroundErrors] = useState(false);
+    const [telemetryOverride, setTelemetryOverride] = useState<boolean | null>(null);
 
     const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
     const [rawScreenshotUrl, setRawScreenshotUrl] = useState<string | null>(null);
@@ -208,6 +209,7 @@ export default function QaReporterHost({
         setPickedTargets([]);
         pickedDomElementsRef.current.clear();
         setSelectedErrorItems([]);
+        setTelemetryOverride(null);
         setScreenshotUrl(null);
         setRawScreenshotUrl(null);
         setStudioInitialUrl(null);
@@ -448,6 +450,11 @@ export default function QaReporterHost({
     const actionableConsole = getCapturedConsoleErrors(false);
     const failedCount = actionableCalls.length + actionableConsole.length;
     const backgroundCount = backgroundCalls.length + recentErrors.filter((e) => e.tier === 'background').length;
+    const hasBlockedPinControl = pickedTargets.some((t) =>
+        Boolean(t.control_state?.disabled || t.control_state?.validation_message || (t.control_state?.form_invalid_fields?.length ?? 0) > 0),
+    );
+    const autoTelemetryTriggered = failedCount > 0 || hasBlockedPinControl || selectedErrorItems.length > 0;
+    const includeTelemetry = telemetryOverride ?? autoTelemetryTriggered;
 
     const allErrorChips: QaErrorChip[] = (() => {
         const chipMap = new Map<string, { baseKey: string; count: number; isBackground: boolean }>();
@@ -544,8 +551,9 @@ export default function QaReporterHost({
                 device_context: collectDeviceContext(),
                 element_context: elementPayload,
                 page_state: collectRedactedPageState(currentComponent, pageProps),
-                console_errors: getCapturedConsoleErrors(true),
-                network_calls: getCapturedNetworkCalls(),
+                include_telemetry: includeTelemetry,
+                console_errors: includeTelemetry ? getCapturedConsoleErrors(true) : [],
+                network_calls: includeTelemetry ? getCapturedNetworkCalls() : [],
                 screenshot_data_url: screenshotUrl,
             };
 
@@ -740,12 +748,15 @@ export default function QaReporterHost({
                         shotTimeoutNote={shotTimeoutNote}
                         breadcrumbCount={getCapturedBreadcrumbs().length}
                         recentErrorsCount={recentErrors.length}
+                        includeTelemetry={includeTelemetry}
+                        autoTelemetryTriggered={autoTelemetryTriggered}
                         submitting={submitting}
                         onClose={() => setIsOpen(false)}
                         onStartPicking={() => {
                             setIsOpen(false);
                             setIsPicking(true);
                         }}
+                        onToggleTelemetry={() => setTelemetryOverride((prev) => !(prev ?? autoTelemetryTriggered))}
                         onCopyPrompt={(text) => {
                             void navigator.clipboard?.writeText(text);
                             setCopiedPrompt(true);

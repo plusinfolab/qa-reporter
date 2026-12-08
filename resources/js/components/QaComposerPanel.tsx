@@ -40,9 +40,12 @@ interface QaComposerPanelProps {
     shotTimeoutNote: string | null;
     breadcrumbCount: number;
     recentErrorsCount: number;
+    includeTelemetry: boolean;
+    autoTelemetryTriggered: boolean;
     submitting: boolean;
     onClose: () => void;
     onStartPicking: () => void;
+    onToggleTelemetry: () => void;
     onCopyPrompt: (prompt: string) => void;
     onReportAnother: () => void;
     onSubmit: (e: React.FormEvent) => void;
@@ -89,9 +92,12 @@ export default function QaComposerPanel({
     shotTimeoutNote,
     breadcrumbCount,
     recentErrorsCount,
+    includeTelemetry,
+    autoTelemetryTriggered,
     submitting,
     onClose,
     onStartPicking,
+    onToggleTelemetry,
     onCopyPrompt,
     onReportAnother,
     onSubmit,
@@ -483,17 +489,35 @@ export default function QaComposerPanel({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 border-t border-white/10 bg-black/95 px-3.5 py-2.5">
-                        <div className="flex items-center gap-2 text-[10px] text-zinc-400">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
                             <span>{breadcrumbCount} steps</span>
                             <span>·</span>
                             <span className={failedCount + recentErrorsCount > 0 ? 'text-rose-400' : ''}>
                                 {failedCount + recentErrorsCount} err
                             </span>
+                            <button
+                                type="button"
+                                onClick={onToggleTelemetry}
+                                title="Toggle attaching API calls, console errors, and Laravel server logs (auto-enables on error)"
+                                className={`ml-0.5 rounded-md border px-1.5 py-0.5 text-[9px] font-semibold transition-colors cursor-pointer ${
+                                    includeTelemetry
+                                        ? autoTelemetryTriggered
+                                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                                            : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                        : 'border-white/15 bg-white/5 text-zinc-400 hover:text-zinc-200'
+                                }`}
+                            >
+                                {includeTelemetry
+                                    ? autoTelemetryTriggered
+                                        ? 'Logs: Auto-ON'
+                                        : 'Logs: ON'
+                                    : 'Logs: OFF'}
+                            </button>
                             {(hasSavedDraft || pickedTargets.length > 0 || title.trim() || description.trim()) && (
                                 <button
                                     type="button"
                                     onClick={onClearDraft}
-                                    className="ml-1 text-zinc-400 hover:text-rose-400 underline cursor-pointer"
+                                    className="ml-0.5 text-zinc-400 hover:text-rose-400 underline cursor-pointer"
                                 >
                                     Clear
                                 </button>

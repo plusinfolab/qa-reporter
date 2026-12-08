@@ -1,10 +1,13 @@
 <?php
 
+use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
+use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Support\Facades\Route;
 use SkillBloomer\QaReporter\Http\Controllers\QaAssetController;
 use SkillBloomer\QaReporter\Http\Controllers\QaAuthController;
 use SkillBloomer\QaReporter\Http\Controllers\QaReportController;
 use SkillBloomer\QaReporter\Http\Controllers\QaTriageController;
+use SkillBloomer\QaReporter\Http\Middleware\EnsureQaCsrfExceptApiToken;
 use SkillBloomer\QaReporter\Http\Middleware\EnsureQaEnabled;
 use SkillBloomer\QaReporter\Http\Middleware\EnsureQaTriageAccess;
 
@@ -35,18 +38,24 @@ Route::middleware([EnsureQaEnabled::class, 'web'])
         Route::middleware(EnsureQaTriageAccess::class)->group(function (): void {
             Route::get('/', [QaTriageController::class, 'index'])->name('triage');
             Route::get('api/settings', [QaTriageController::class, 'settings'])->name('api.settings.show');
-            Route::put('api/settings', [QaTriageController::class, 'updateSettings'])->name('api.settings.update');
-            Route::post('api/prune', [QaTriageController::class, 'prune'])->name('api.prune');
             Route::get('reports', fn () => redirect()->route('qa-reporter.triage'))->name('reports.legacy');
             Route::get('api/stats', [QaReportController::class, 'stats'])->name('api.stats');
             Route::get('api/reports', [QaReportController::class, 'index'])->name('api.reports.index');
             Route::get('api/reports/{reportId}', [QaReportController::class, 'show'])->whereNumber('reportId')->name('api.reports.show');
-            Route::patch('api/reports/{reportId}', [QaReportController::class, 'update'])->whereNumber('reportId')->name('api.reports.update');
-            Route::delete('api/reports/{reportId}', [QaReportController::class, 'destroy'])->whereNumber('reportId')->name('api.reports.destroy');
-            Route::post('api/reports/{reportId}/comment', [QaReportController::class, 'comment'])->whereNumber('reportId')->name('api.reports.comment');
             Route::get('reports/{reportId}/prompt', [QaReportController::class, 'prompt'])->whereNumber('reportId')->name('reports.prompt');
             Route::get('reports/{reportId}/screenshot', [QaReportController::class, 'screenshot'])->whereNumber('reportId')->name('reports.screenshot');
             Route::get('reports/{reportId}/target-screenshot/{index}', [QaReportController::class, 'targetScreenshot'])->whereNumber(['reportId', 'index'])->name('reports.target-screenshot');
             Route::get('reports/{reportId}/video', [QaReportController::class, 'video'])->whereNumber('reportId')->name('reports.video');
+
+            Route::withoutMiddleware([ValidateCsrfToken::class, VerifyCsrfToken::class])
+                ->middleware(EnsureQaCsrfExceptApiToken::class)
+                ->group(function (): void {
+                    Route::put('api/settings', [QaTriageController::class, 'updateSettings'])->name('api.settings.update');
+                    Route::post('api/prune', [QaTriageController::class, 'prune'])->name('api.prune');
+                    Route::patch('api/reports/{reportId}', [QaReportController::class, 'update'])->whereNumber('reportId')->name('api.reports.update');
+                    Route::delete('api/reports/{reportId}', [QaReportController::class, 'destroy'])->whereNumber('reportId')->name('api.reports.destroy');
+                    Route::post('api/reports/{reportId}/comment', [QaReportController::class, 'comment'])->whereNumber('reportId')->name('api.reports.comment');
+                    Route::post('api/reports/{reportId}/reopen', [QaReportController::class, 'reopen'])->whereNumber('reportId')->name('api.reports.reopen');
+                });
         });
     });

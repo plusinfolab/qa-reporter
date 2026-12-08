@@ -16,6 +16,7 @@ import {
     FileText,
     Filter,
     Flame,
+    GitBranch,
     Globe,
     Layers,
     Lock,
@@ -23,6 +24,7 @@ import {
     Monitor,
     Moon,
     RefreshCw,
+    RotateCcw,
     Search,
     Server,
     Settings,
@@ -144,10 +146,16 @@ interface QaIssueRecord {
     video_path?: string | null;
     occurrence_count?: number;
     assigned_to?: string | null;
+    started_by?: string | null;
+    started_at?: string | null;
     resolved_by?: string | null;
     resolution_commit?: string | null;
+    resolution_branch?: string | null;
+    resolution_pr?: string | null;
     resolution_notes?: string | null;
     resolved_at?: string | null;
+    reopened_count?: number;
+    last_reopened_at?: string | null;
     created_at: string;
     events?: QaIssueEventRecord[];
 }
@@ -281,7 +289,9 @@ export default function QaTriageConsole({
     // Resolution form state synced with selected report
     const [editStatus, setEditStatus] = useState(initialSelected?.report.status || 'open');
     const [assignedTo, setAssignedTo] = useState(initialSelected?.report.assigned_to || '');
+    const [resolutionBranch, setResolutionBranch] = useState(initialSelected?.report.resolution_branch || '');
     const [resolutionCommit, setResolutionCommit] = useState(initialSelected?.report.resolution_commit || '');
+    const [resolutionPr, setResolutionPr] = useState(initialSelected?.report.resolution_pr || '');
     const [resolutionNotes, setResolutionNotes] = useState(initialSelected?.report.resolution_notes || '');
     const [savingUpdate, setSavingUpdate] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -317,7 +327,9 @@ export default function QaTriageConsole({
             setSelectedBundle(initialSelected);
             setEditStatus(initialSelected.report.status);
             setAssignedTo(initialSelected.report.assigned_to || '');
+            setResolutionBranch(initialSelected.report.resolution_branch || '');
             setResolutionCommit(initialSelected.report.resolution_commit || '');
+            setResolutionPr(initialSelected.report.resolution_pr || '');
             setResolutionNotes(initialSelected.report.resolution_notes || '');
         } else {
             setSelectedBundle(null);
@@ -413,7 +425,9 @@ export default function QaTriageConsole({
         setSelectedBundle(bundle);
         setEditStatus(bundle.report.status);
         setAssignedTo(bundle.report.assigned_to || '');
+        setResolutionBranch(bundle.report.resolution_branch || '');
         setResolutionCommit(bundle.report.resolution_commit || '');
+        setResolutionPr(bundle.report.resolution_pr || '');
         setResolutionNotes(bundle.report.resolution_notes || '');
         setConfirmDeleteId(null);
         setLightboxUrl(null);
@@ -505,7 +519,9 @@ export default function QaTriageConsole({
                 {
                     status: targetStatus,
                     assigned_to: assignedTo.trim() || null,
+                    resolution_branch: resolutionBranch.trim() || null,
                     resolution_commit: resolutionCommit.trim() || null,
+                    resolution_pr: resolutionPr.trim() || null,
                     resolution_notes: resolutionNotes.trim() || null,
                 },
                 {
@@ -544,6 +560,56 @@ export default function QaTriageConsole({
             flashToast(`Saved ${res.data.report.reference} (${formatStatusLabel(res.data.report.status)}).`);
         } catch {
             flashToast('Failed to save update.');
+        } finally {
+            setSavingUpdate(false);
+        }
+    };
+
+    const handleReopenReport = async () => {
+        if (!selectedBundle) {
+            return;
+        }
+        setSavingUpdate(true);
+        try {
+            const res = await axios.post<{
+                status: string;
+                report: QaIssueRecord;
+                screenshot_url?: string | null;
+                video_url?: string | null;
+                agent_markdown: string;
+            }>(
+                `${prefix}/api/reports/${selectedBundle.report.id}/reopen`,
+                {
+                    status: 'open',
+                    note: resolutionNotes.trim() || undefined,
+                },
+                { headers: { 'X-CSRF-TOKEN': csrfToken() } },
+            );
+
+            const previousStatus = selectedBundle.report.status;
+            syncSelectedReport({
+                report: res.data.report,
+                screenshot_url: res.data.screenshot_url ?? selectedBundle.screenshot_url,
+                video_url: res.data.video_url ?? selectedBundle.video_url,
+                agent_markdown: res.data.agent_markdown,
+            });
+            setReportList((prev) => prev.map((item) => (item.id === res.data.report.id ? res.data.report : item)));
+            if (previousStatus !== res.data.report.status) {
+                setCounts((prev) => {
+                    const next = { ...prev };
+                    if (previousStatus in next) {
+                        (next as Record<string, number>)[previousStatus] = Math.max(
+                            0,
+                            (next as Record<string, number>)[previousStatus] - 1,
+                        );
+                    }
+                    next.open = (next.open || 0) + 1;
+                    return next;
+                });
+            }
+            flashToast(`Reopened ${res.data.report.reference}.`);
+        } catch {
+            flashToast('Failed to reopen report.');
         } finally {
             setSavingUpdate(false);
         }
@@ -1067,6 +1133,11 @@ export default function QaTriageConsole({
                                                             ×{selectedReport.occurrence_count} seen
                                                         </span>
                                                     )}
+                                                    {(selectedReport.reopened_count ?? 0) > 0 && (
+                                                        <span className="rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                                                            ×{selectedReport.reopened_count} reopened
+                                                        </span>
+                                                    )}
                                                 </div>
                                                 <h2 className="text-base font-bold tracking-tight text-slate-900 dark:text-white sm:text-lg">
                                                     {selectedReport.title}
@@ -1084,7 +1155,7 @@ export default function QaTriageConsole({
                                             </div>
 
                                             <div className="flex flex-wrap items-center gap-1.5">
-                                                {selectedReport.status !== 'resolved' && selectedReport.status !== 'verified' && (
+                                                {selectedReport.status !== 'resolved' && selectedReport.status !== 'verified' ? (
                                                     <button
                                                         type="button"
                                                         disabled={savingUpdate}
@@ -1093,6 +1164,16 @@ export default function QaTriageConsole({
                                                     >
                                                         <Check className="h-3.5 w-3.5" />
                                                         <span>Mark Resolved</span>
+                                                    </button>
+                                                ) : (
+                                                    <button
+                                                        type="button"
+                                                        disabled={savingUpdate}
+                                                        onClick={() => void handleReopenReport()}
+                                                        className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300 cursor-pointer"
+                                                    >
+                                                        <RotateCcw className="h-3.5 w-3.5" />
+                                                        <span>Reopen</span>
                                                     </button>
                                                 )}
                                                 <button
@@ -1169,6 +1250,17 @@ export default function QaTriageConsole({
                                                 {selectedReport.assigned_to && (
                                                     <span className="rounded bg-blue-500/10 px-1.5 py-0.2 font-medium text-blue-600 dark:text-blue-400">
                                                         @{selectedReport.assigned_to}
+                                                    </span>
+                                                )}
+                                                {selectedReport.resolution_branch && (
+                                                    <span className="inline-flex items-center gap-1 rounded bg-slate-200/70 px-1.5 py-0.2 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                                        <GitBranch className="h-2.5 w-2.5" />
+                                                        {selectedReport.resolution_branch}
+                                                    </span>
+                                                )}
+                                                {(selectedReport.resolution_pr || selectedReport.resolution_commit) && (
+                                                    <span className="rounded bg-emerald-500/10 px-1.5 py-0.2 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                                                        {[selectedReport.resolution_pr, selectedReport.resolution_commit].filter(Boolean).join(' @ ')}
                                                     </span>
                                                 )}
                                             </span>
@@ -1398,18 +1490,31 @@ export default function QaTriageConsole({
                                                 onSubmit={(e) => void handleSaveResolution(e)}
                                                 className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-[#141926] space-y-3"
                                             >
-                                                <div className="flex items-center justify-between">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
                                                     <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                                        Status & Resolution Audit
+                                                        Status &amp; Lifecycle Audit
                                                     </h3>
-                                                    {selectedReport.resolution_commit && (
-                                                        <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-800">
-                                                            {selectedReport.resolution_commit}
-                                                        </span>
-                                                    )}
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        {selectedReport.started_by && (
+                                                            <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                                                                Started: {selectedReport.started_by}
+                                                            </span>
+                                                        )}
+                                                        {selectedReport.resolution_branch && (
+                                                            <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                                                                <GitBranch className="h-2.5 w-2.5" />
+                                                                {selectedReport.resolution_branch}
+                                                            </span>
+                                                        )}
+                                                        {selectedReport.resolution_commit && (
+                                                            <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                                                                {selectedReport.resolution_commit}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </div>
 
-                                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
                                                     <div className="space-y-1">
                                                         <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">Status</label>
                                                         <select
@@ -1435,14 +1540,32 @@ export default function QaTriageConsole({
                                                         />
                                                     </div>
                                                     <div className="space-y-1">
-                                                        <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                                                            Commit / PR Ref
-                                                        </label>
+                                                        <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">Git Branch</label>
+                                                        <input
+                                                            type="text"
+                                                            value={resolutionBranch}
+                                                            onChange={(e) => setResolutionBranch(e.target.value)}
+                                                            placeholder="e.g. fix/qa-0005"
+                                                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                                        />
+                                                    </div>
+                                                    <div className="space-y-1">
+                                                        <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">Commit SHA</label>
                                                         <input
                                                             type="text"
                                                             value={resolutionCommit}
                                                             onChange={(e) => setResolutionCommit(e.target.value)}
-                                                            placeholder="e.g. PR #2270 or commit sha"
+                                                            placeholder="e.g. 2f8d19be3"
+                                                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                                        />
+                                                    </div>
+                                                    <div className="space-y-1">
+                                                        <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">PR Ref</label>
+                                                        <input
+                                                            type="text"
+                                                            value={resolutionPr}
+                                                            onChange={(e) => setResolutionPr(e.target.value)}
+                                                            placeholder="e.g. PR #2268"
                                                             className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                                                         />
                                                     </div>

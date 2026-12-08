@@ -19,18 +19,18 @@
       "_jsx-runtime-C5R9-d3n.js"
     ]
   },
-  "_console-standalone-6AmxSFNn.css": {
-    "file": "assets/console-standalone-6AmxSFNn.css",
-    "src": "_console-standalone-6AmxSFNn.css"
+  "_console-standalone-CbJC_mDA.css": {
+    "file": "assets/console-standalone-CbJC_mDA.css",
+    "src": "_console-standalone-CbJC_mDA.css"
   },
-  "_console-standalone-CQt8nx9v.js": {
-    "file": "assets/console-standalone-CQt8nx9v.js",
+  "_console-standalone-D1Kt3SYe.js": {
+    "file": "assets/console-standalone-D1Kt3SYe.js",
     "name": "console-standalone",
     "imports": [
       "_jsx-runtime-C5R9-d3n.js"
     ],
     "css": [
-      "assets/console-standalone-6AmxSFNn.css"
+      "assets/console-standalone-CbJC_mDA.css"
     ]
   },
   "_copy-Do-DQGGO.js": {
@@ -72,6 +72,13 @@
       "_jsx-runtime-C5R9-d3n.js"
     ]
   },
+  "_rotate-ccw-BnqKL6It.js": {
+    "file": "assets/rotate-ccw-BnqKL6It.js",
+    "name": "rotate-ccw",
+    "imports": [
+      "_jsx-runtime-C5R9-d3n.js"
+    ]
+  },
   "_trash-YhQAvSdX.js": {
     "file": "assets/trash-YhQAvSdX.js",
     "name": "trash",
@@ -87,7 +94,7 @@
     ]
   },
   "resources/js/components/QaAnnotateStudio.tsx": {
-    "file": "assets/QaAnnotateStudio-CHs5gNaZ.js",
+    "file": "assets/QaAnnotateStudio-BXoQ457d.js",
     "name": "QaAnnotateStudio",
     "src": "resources/js/components/QaAnnotateStudio.tsx",
     "isDynamicEntry": true,
@@ -95,11 +102,12 @@
       "_jsx-runtime-C5R9-d3n.js",
       "_check-hWl-hGaQ.js",
       "_pencil-DktC2MSU.js",
+      "_rotate-ccw-BnqKL6It.js",
       "resources/js/standalone.tsx"
     ]
   },
   "resources/js/components/QaComposerPanel.tsx": {
-    "file": "assets/QaComposerPanel-CNcJCb2W.js",
+    "file": "assets/QaComposerPanel-DgGpeHOz.js",
     "name": "QaComposerPanel",
     "src": "resources/js/components/QaComposerPanel.tsx",
     "isDynamicEntry": true,
@@ -114,7 +122,7 @@
     ]
   },
   "resources/js/components/QaMyReportsModal.tsx": {
-    "file": "assets/QaMyReportsModal-CKqBQS2V.js",
+    "file": "assets/QaMyReportsModal-cbgmLGZS.js",
     "name": "QaMyReportsModal",
     "src": "resources/js/components/QaMyReportsModal.tsx",
     "isDynamicEntry": true,
@@ -127,7 +135,7 @@
     ]
   },
   "resources/js/components/QaPickerLayer.tsx": {
-    "file": "assets/QaPickerLayer-CzJRKclE.js",
+    "file": "assets/QaPickerLayer-LcQ7B4XG.js",
     "name": "QaPickerLayer",
     "src": "resources/js/components/QaPickerLayer.tsx",
     "isDynamicEntry": true,
@@ -142,35 +150,36 @@
     ]
   },
   "resources/js/console-standalone.tsx": {
-    "file": "assets/console-Bp_ewn6E.js",
+    "file": "assets/console-DUSs8mLw.js",
     "name": "console",
     "src": "resources/js/console-standalone.tsx",
     "isEntry": true,
     "imports": [
       "_jsx-runtime-C5R9-d3n.js",
-      "_console-standalone-CQt8nx9v.js",
+      "_console-standalone-D1Kt3SYe.js",
       "_x-TxOuubBx.js",
       "_check-hWl-hGaQ.js",
       "_circle-check-Cr9p_T6l.js",
       "_copy-Do-DQGGO.js",
       "_lock-CgOd8z30.js",
+      "_rotate-ccw-BnqKL6It.js",
       "_trash-YhQAvSdX.js",
       "_message-square-DnaVPYQI.js"
     ]
   },
   "resources/js/login-standalone.tsx": {
-    "file": "assets/login-C8CRC56h.js",
+    "file": "assets/login-CskUGO7M.js",
     "name": "login",
     "src": "resources/js/login-standalone.tsx",
     "isEntry": true,
     "imports": [
       "_jsx-runtime-C5R9-d3n.js",
-      "_console-standalone-CQt8nx9v.js",
+      "_console-standalone-D1Kt3SYe.js",
       "_lock-CgOd8z30.js"
     ]
   },
   "resources/js/standalone.tsx": {
-    "file": "assets/widget-D_z_ZzhN.js",
+    "file": "assets/widget-v8gpOdam.js",
     "name": "widget",
     "src": "resources/js/standalone.tsx",
     "isEntry": true,

@@ -20,6 +20,16 @@ export interface PickedElementContext {
         validation_message?: string | null;
         form_invalid_fields?: string[];
     } | null;
+    layout?: {
+        viewport: string;
+        quadrant: string;
+        parent_display?: string;
+        parent_flex_dir?: string;
+        parent_justify?: string;
+        parent_gap?: string;
+        parent_bounds?: { x: number; y: number; width: number; height: number };
+        css?: { height?: string; border_radius?: string; font_size?: string; display?: string };
+    } | null;
 }
 
 export interface HoverPeekInfo {
@@ -305,6 +315,56 @@ export function inspectDomElement(element: Element): PickedElementContext {
         };
     }
 
+    let layout: PickedElementContext['layout'] = null;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+        const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        const vZone = centerY < vh * 0.25 ? 'top' : centerY > vh * 0.75 ? 'bottom' : 'mid';
+        const hZone = centerX < vw * 0.35 ? 'left' : centerX > vw * 0.65 ? 'right' : 'center';
+
+        const elStyle = window.getComputedStyle(element);
+        const parent = element.parentElement;
+        const parentRect = parent ? parent.getBoundingClientRect() : null;
+        const parentStyle = parent ? window.getComputedStyle(parent) : null;
+
+        layout = {
+            viewport: `${vw}x${vh}`,
+            quadrant: `${vZone}-${hZone}`,
+            ...(parentStyle
+                ? {
+                      parent_display: parentStyle.display,
+                      ...(parentStyle.display.includes('flex')
+                          ? {
+                                parent_flex_dir: parentStyle.flexDirection,
+                                parent_justify: parentStyle.justifyContent,
+                            }
+                          : {}),
+                      ...(parentStyle.gap && parentStyle.gap !== 'normal' && parentStyle.gap !== '0px'
+                          ? { parent_gap: parentStyle.gap }
+                          : {}),
+                  }
+                : {}),
+            ...(parentRect
+                ? {
+                      parent_bounds: {
+                          x: Math.round(parentRect.left),
+                          y: Math.round(parentRect.top),
+                          width: Math.round(parentRect.width),
+                          height: Math.round(parentRect.height),
+                      },
+                  }
+                : {}),
+            css: {
+                height: `${Math.round(rect.height)}px`,
+                ...(elStyle.borderRadius && elStyle.borderRadius !== '0px' ? { border_radius: elStyle.borderRadius } : {}),
+                ...(elStyle.fontSize ? { font_size: elStyle.fontSize } : {}),
+                ...(elStyle.display ? { display: elStyle.display } : {}),
+            },
+        };
+    }
+
     return {
         selector: buildCssSelector(element),
         tag: element.tagName.toLowerCase(),
@@ -323,6 +383,7 @@ export function inspectDomElement(element: Element): PickedElementContext {
         react_components: components,
         debug_source: debugSource,
         qa_file: qaFileAttr,
+        ...(layout ? { layout } : {}),
         ...(controlState ? { control_state: controlState } : {}),
     };
 }
@@ -332,7 +393,10 @@ export function formatReactGrabSnippet(ctx: PickedElementContext): string {
     const sourceLine = ctx.debug_source?.fileName
         ? `\nSource: ${ctx.debug_source.fileName}${ctx.debug_source.lineNumber ? `:${ctx.debug_source.lineNumber}` : ''}`
         : '';
+    const layoutLine = ctx.layout
+        ? `\nLayout: ${ctx.layout.quadrant} of ${ctx.layout.viewport}${ctx.layout.parent_display ? ` | parent=${ctx.layout.parent_display}${ctx.layout.parent_justify ? `(${ctx.layout.parent_justify})` : ''}` : ''}${ctx.layout.css?.border_radius ? ` | r=${ctx.layout.css.border_radius}` : ''}`
+        : '';
     const textPart = ctx.text ? `\nText: "${ctx.text}"` : '';
 
-    return `<${ctx.tag}> (${compChain}) [${ctx.bounds.width}×${ctx.bounds.height}]\nSelector: ${ctx.selector}${textPart}${sourceLine}`;
+    return `<${ctx.tag}> (${compChain}) [${ctx.bounds.width}×${ctx.bounds.height}]\nSelector: ${ctx.selector}${textPart}${layoutLine}${sourceLine}`;
 }
