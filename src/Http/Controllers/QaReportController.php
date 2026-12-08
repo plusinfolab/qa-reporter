@@ -128,6 +128,9 @@ class QaReportController extends Controller
             'severity' => $request->query('severity'),
             'category' => $request->query('category'),
             'component' => $request->query('component'),
+            'resolved_by' => $request->query('resolved_by'),
+            'resolved_after' => $request->query('resolved_after'),
+            'created_after' => $request->query('created_after'),
             'sort' => $request->query('sort', 'latest'),
             'search' => $request->query('search'),
         ], min(100, max(5, (int) $request->query('per_page', 25))));

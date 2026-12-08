@@ -11,7 +11,7 @@ use Laravel\Mcp\Server\Tool;
 use SkillBloomer\QaReporter\Services\QaReportService;
 
 #[Name('list_qa_issues')]
-#[Description('List QA bug reports with filtering by status, severity, category, component, sort order, and triage queue counts.')]
+#[Description('List QA bug reports with filtering by status, severity, category, component, resolution window (e.g. today/24h/ISO date), resolver, sort order, and triage queue counts.')]
 class ListQaIssuesTool extends Tool
 {
     public function handle(Request $request, QaReportService $service): Response
@@ -21,7 +21,10 @@ class ListQaIssuesTool extends Tool
             'severity' => ['nullable', 'string', 'max:20'],
             'category' => ['nullable', 'string', 'max:40'],
             'component' => ['nullable', 'string', 'max:120'],
-            'sort' => ['nullable', 'string', 'in:latest,severity,occurrences'],
+            'resolved_after' => ['nullable', 'string', 'max:40'],
+            'created_after' => ['nullable', 'string', 'max:40'],
+            'resolved_by' => ['nullable', 'string', 'max:120'],
+            'sort' => ['nullable', 'string', 'in:latest,severity,occurrences,resolved'],
             'search' => ['nullable', 'string', 'max:120'],
             'limit' => ['nullable', 'integer', 'min:1', 'max:50'],
         ]);
@@ -31,6 +34,9 @@ class ListQaIssuesTool extends Tool
             'severity' => $validated['severity'] ?? 'all',
             'category' => $validated['category'] ?? 'all',
             'component' => $validated['component'] ?? '',
+            'resolved_after' => $validated['resolved_after'] ?? '',
+            'created_after' => $validated['created_after'] ?? '',
+            'resolved_by' => $validated['resolved_by'] ?? '',
             'sort' => $validated['sort'] ?? 'latest',
             'search' => $validated['search'] ?? '',
         ], (int) ($validated['limit'] ?? 20));
@@ -54,6 +60,10 @@ class ListQaIssuesTool extends Tool
                 'reporter_email' => $report->reporter_email,
                 'reporter_guard' => $report->reporter_guard,
                 'assigned_to' => $report->assigned_to,
+                'resolved_by' => $report->resolved_by,
+                'resolution_commit' => $report->resolution_commit,
+                'resolution_notes' => $report->resolution_notes,
+                'resolved_at' => $report->resolved_at?->toIso8601String(),
                 'created_at' => $report->created_at?->toIso8601String(),
             ];
         })->all();
@@ -75,10 +85,13 @@ class ListQaIssuesTool extends Tool
         return [
             'status' => $schema->string()->description('Filter by status: open, in_progress, resolved, verified, wont_fix, or all (defaults to open).'),
             'severity' => $schema->string()->description('Filter by severity: critical, high, medium, low, or all.'),
-            'category' => $schema->string()->description('Filter by category: bug, ui, api, performance, copy, security, other, or all.'),
+            'category' => $schema->string()->description('Filter by category or all.'),
             'component' => $schema->string()->description('Filter by Inertia component substring.'),
-            'sort' => $schema->string()->description('Sort order: latest, severity (critical first), or occurrences.'),
-            'search' => $schema->string()->description('Search title, reference, URL, component, or reporter.'),
+            'resolved_after' => $schema->string()->description('Only issues resolved at/after this time (e.g. "today", "yesterday", "24h", "7d", or ISO date).'),
+            'created_after' => $schema->string()->description('Only issues created at/after this time (e.g. "today", "24h", "7d", or ISO date).'),
+            'resolved_by' => $schema->string()->description('Filter by developer/agent name in resolved_by.'),
+            'sort' => $schema->string()->description('Sort order: latest, severity (critical first), occurrences, or resolved (most recently resolved first).'),
+            'search' => $schema->string()->description('Search title, reference, URL, component, reporter, resolver, or commit SHA.'),
             'limit' => $schema->integer()->description('Maximum reports to return (1-50).'),
         ];
     }

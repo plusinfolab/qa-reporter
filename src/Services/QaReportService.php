@@ -2,8 +2,10 @@
 
 namespace SkillBloomer\QaReporter\Services;
 
+use Carbon\CarbonInterface;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -186,6 +188,9 @@ class QaReportService
         $category = (string) ($filters['category'] ?? '');
         $component = trim((string) ($filters['component'] ?? ''));
         $search = trim((string) ($filters['search'] ?? ''));
+        $resolvedBy = trim((string) ($filters['resolved_by'] ?? ''));
+        $resolvedAfter = $this->parseSinceFilter(isset($filters['resolved_after']) ? (string) $filters['resolved_after'] : null);
+        $createdAfter = $this->parseSinceFilter(isset($filters['created_after']) ? (string) $filters['created_after'] : null);
         $sort = (string) ($filters['sort'] ?? 'latest');
 
         $query = QaIssueReport::query()
@@ -193,6 +198,9 @@ class QaReportService
             ->when($severity !== '' && $severity !== 'all', fn ($q) => $q->where('severity', $severity))
             ->when($category !== '' && $category !== 'all', fn ($q) => $q->where('category', $category))
             ->when($component !== '', fn ($q) => $q->where('inertia_component', 'like', '%'.$component.'%'))
+            ->when($resolvedBy !== '', fn ($q) => $q->where('resolved_by', 'like', '%'.$resolvedBy.'%'))
+            ->when($resolvedAfter !== null, fn ($q) => $q->where('resolved_at', '>=', $resolvedAfter))
+            ->when($createdAfter !== null, fn ($q) => $q->where('created_at', '>=', $createdAfter))
             ->when($search !== '', function ($q) use ($search): void {
                 $like = '%'.$search.'%';
                 $q->where(function ($inner) use ($like): void {
@@ -201,7 +209,9 @@ class QaReportService
                         ->orWhere('page_url', 'like', $like)
                         ->orWhere('inertia_component', 'like', $like)
                         ->orWhere('reporter_name', 'like', $like)
-                        ->orWhere('reporter_email', 'like', $like);
+                        ->orWhere('reporter_email', 'like', $like)
+                        ->orWhere('resolved_by', 'like', $like)
+                        ->orWhere('resolution_commit', 'like', $like);
                 });
             });
 
@@ -210,11 +220,43 @@ class QaReportService
                 ->latest('id');
         } elseif ($sort === 'occurrences') {
             $query->orderByDesc('occurrence_count')->latest('id');
+        } elseif ($sort === 'resolved') {
+            $query->orderByDesc('resolved_at')->latest('id');
         } else {
             $query->latest('id');
         }
 
         return $query->paginate($perPage)->withQueryString();
+    }
+
+    private function parseSinceFilter(?string $raw): ?CarbonInterface
+    {
+        $val = strtolower(trim((string) $raw));
+        if ($val === '') {
+            return null;
+        }
+
+        return match ($val) {
+            'today' => now()->startOfDay(),
+            'yesterday' => now()->subDay()->startOfDay(),
+            default => (static function () use ($val): ?CarbonInterface {
+                if (preg_match('/^(\d+)\s*([hdw])$/', $val, $m) === 1) {
+                    $n = max(1, (int) $m[1]);
+
+                    return match ($m[2]) {
+                        'h' => now()->subHours($n),
+                        'd' => now()->subDays($n),
+                        'w' => now()->subWeeks($n),
+                    };
+                }
+
+                try {
+                    return Carbon::parse($val);
+                } catch (\Throwable) {
+                    return null;
+                }
+            })(),
+        };
     }
 
     public function findByIdentifier(string $identifier): QaIssueReport
