@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Mcp\Prompts;
+namespace PlusInfoLab\QaReporter\Mcp\Prompts;
 
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -8,7 +8,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Prompt;
 use Laravel\Mcp\Server\Prompts\Argument;
-use SkillBloomer\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Services\QaReportService;
 
 #[Name('fix_qa_issue')]
 #[Description('Load full reproduction steps, resolved editor source files, SQL/API telemetry, logs, and screenshot instructions to fix a reported QA issue cleanly.')]

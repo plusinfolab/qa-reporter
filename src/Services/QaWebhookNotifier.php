@@ -1,9 +1,9 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Services;
+namespace PlusInfoLab\QaReporter\Services;
 
 use Illuminate\Support\Facades\Http;
-use SkillBloomer\QaReporter\Models\QaIssueReport;
+use PlusInfoLab\QaReporter\Models\QaIssueReport;
 
 /**
  * Optional webhook notifier for Slack, Lark, Discord, or custom HTTP integrations.

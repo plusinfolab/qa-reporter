@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Services;
+namespace PlusInfoLab\QaReporter\Services;
 
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Log\Events\MessageLogged;

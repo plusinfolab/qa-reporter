@@ -1,15 +1,15 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Http\Middleware;
+namespace PlusInfoLab\QaReporter\Http\Middleware;
 
 use Closure;
 use Illuminate\Foundation\Vite;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
-use SkillBloomer\QaReporter\Http\Controllers\QaAssetController;
-use SkillBloomer\QaReporter\Services\LaravelRequestProfiler;
-use SkillBloomer\QaReporter\Services\QaAccessGate;
+use PlusInfoLab\QaReporter\Http\Controllers\QaAssetController;
+use PlusInfoLab\QaReporter\Services\LaravelRequestProfiler;
+use PlusInfoLab\QaReporter\Services\QaAccessGate;
 use Symfony\Component\HttpFoundation\Response;
 
 /**

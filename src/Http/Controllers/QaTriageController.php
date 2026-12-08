@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Http\Controllers;
+namespace PlusInfoLab\QaReporter\Http\Controllers;
 
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
@@ -9,11 +9,11 @@ use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\File;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
-use SkillBloomer\QaReporter\Http\Requests\UpdateQaSettingsRequest;
-use SkillBloomer\QaReporter\Models\QaIssueReport;
-use SkillBloomer\QaReporter\Services\QaAccessGate;
-use SkillBloomer\QaReporter\Services\QaReportService;
-use SkillBloomer\QaReporter\Services\QaSettingsService;
+use PlusInfoLab\QaReporter\Http\Requests\UpdateQaSettingsRequest;
+use PlusInfoLab\QaReporter\Models\QaIssueReport;
+use PlusInfoLab\QaReporter\Services\QaAccessGate;
+use PlusInfoLab\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Services\QaSettingsService;
 
 class QaTriageController extends Controller
 {

@@ -1,11 +1,11 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Http\Requests;
+namespace PlusInfoLab\QaReporter\Http\Requests;
 
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
-use SkillBloomer\QaReporter\Models\QaIssueReport;
-use SkillBloomer\QaReporter\Services\QaAccessGate;
+use PlusInfoLab\QaReporter\Models\QaIssueReport;
+use PlusInfoLab\QaReporter\Services\QaAccessGate;
 
 class StoreQaReportRequest extends FormRequest
 {

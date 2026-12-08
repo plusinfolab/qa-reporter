@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Mcp\Tools;
+namespace PlusInfoLab\QaReporter\Mcp\Tools;
 
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -8,8 +8,8 @@ use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tool;
-use SkillBloomer\QaReporter\Models\QaIssueReport;
-use SkillBloomer\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Models\QaIssueReport;
+use PlusInfoLab\QaReporter\Services\QaReportService;
 
 #[Name('claim_qa_issue')]
 #[Description('Claim and start work on an open QA issue (transitions status to in_progress, records assignee/starter, start timestamp, and active git branch).')]

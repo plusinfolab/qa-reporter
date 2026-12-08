@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Console\Commands;
+namespace PlusInfoLab\QaReporter\Console\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\File;
@@ -87,7 +87,7 @@ class QaInstallCommand extends Command
             $hasInertia = File::isFile(base_path('resources/js/inertia.tsx')) || File::isFile(base_path('resources/js/app.tsx'));
             if ($hasInertia) {
                 $this->line('Detected Inertia entrypoint. Add alias in vite.config.js + tsconfig.json to load @qa-reporter directly:');
-                $this->line("  resolve.alias: { '@qa-reporter': '/vendor/skillbloomer/qa-reporter/resources/js' }");
+                $this->line("  resolve.alias: { '@qa-reporter': '/vendor/plusinfolab/qa-reporter/resources/js' }");
                 $this->line('  Or leave ui_driver=auto to serve prebuilt package dist/ automatically with zero Vite changes.');
             } else {
                 $this->line('Blade / standard HTML detected — prebuilt package dist/ auto-injects automatically (no Vite config needed).');

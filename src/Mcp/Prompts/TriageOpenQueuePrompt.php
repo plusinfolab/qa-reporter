@@ -1,13 +1,13 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Mcp\Prompts;
+namespace PlusInfoLab\QaReporter\Mcp\Prompts;
 
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Prompt;
-use SkillBloomer\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Services\QaReportService;
 
 #[Name('triage_open_queue')]
 #[Description('Prioritize and summarize active open/in-progress QA issues sorted by severity and hotspot components.')]

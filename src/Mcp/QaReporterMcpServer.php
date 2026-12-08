@@ -1,22 +1,22 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Mcp;
+namespace PlusInfoLab\QaReporter\Mcp;
 
 use Laravel\Mcp\Server;
 use Laravel\Mcp\Server\Attributes\Instructions;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Attributes\Version;
-use SkillBloomer\QaReporter\Mcp\Prompts\FixQaIssuePrompt;
-use SkillBloomer\QaReporter\Mcp\Prompts\TriageOpenQueuePrompt;
-use SkillBloomer\QaReporter\Mcp\Resources\OpenQaQueueResource;
-use SkillBloomer\QaReporter\Mcp\Tools\ClaimQaIssueTool;
-use SkillBloomer\QaReporter\Mcp\Tools\CommentQaIssueTool;
-use SkillBloomer\QaReporter\Mcp\Tools\GetQaIssueTool;
-use SkillBloomer\QaReporter\Mcp\Tools\ListQaIssuesTool;
-use SkillBloomer\QaReporter\Mcp\Tools\QaStatsTool;
-use SkillBloomer\QaReporter\Mcp\Tools\ReopenQaIssueTool;
-use SkillBloomer\QaReporter\Mcp\Tools\ResolveQaIssueTool;
-use SkillBloomer\QaReporter\Mcp\Tools\SearchQaByFileTool;
+use PlusInfoLab\QaReporter\Mcp\Prompts\FixQaIssuePrompt;
+use PlusInfoLab\QaReporter\Mcp\Prompts\TriageOpenQueuePrompt;
+use PlusInfoLab\QaReporter\Mcp\Resources\OpenQaQueueResource;
+use PlusInfoLab\QaReporter\Mcp\Tools\ClaimQaIssueTool;
+use PlusInfoLab\QaReporter\Mcp\Tools\CommentQaIssueTool;
+use PlusInfoLab\QaReporter\Mcp\Tools\GetQaIssueTool;
+use PlusInfoLab\QaReporter\Mcp\Tools\ListQaIssuesTool;
+use PlusInfoLab\QaReporter\Mcp\Tools\QaStatsTool;
+use PlusInfoLab\QaReporter\Mcp\Tools\ReopenQaIssueTool;
+use PlusInfoLab\QaReporter\Mcp\Tools\ResolveQaIssueTool;
+use PlusInfoLab\QaReporter\Mcp\Tools\SearchQaByFileTool;
 
 #[Name('QA Reporter')]
 #[Version('2.0.0')]

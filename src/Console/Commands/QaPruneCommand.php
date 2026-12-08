@@ -1,11 +1,11 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Console\Commands;
+namespace PlusInfoLab\QaReporter\Console\Commands;
 
 use Illuminate\Console\Command;
-use SkillBloomer\QaReporter\Models\QaIssueReport;
-use SkillBloomer\QaReporter\Services\QaReportService;
-use SkillBloomer\QaReporter\Services\QaSettingsService;
+use PlusInfoLab\QaReporter\Models\QaIssueReport;
+use PlusInfoLab\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Services\QaSettingsService;
 
 class QaPruneCommand extends Command
 {

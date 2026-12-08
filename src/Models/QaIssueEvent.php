@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Models;
+namespace PlusInfoLab\QaReporter\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;

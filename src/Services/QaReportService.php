@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Services;
+namespace PlusInfoLab\QaReporter\Services;
 
 use Carbon\CarbonInterface;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -9,8 +9,8 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
-use SkillBloomer\QaReporter\Models\QaIssueEvent;
-use SkillBloomer\QaReporter\Models\QaIssueReport;
+use PlusInfoLab\QaReporter\Models\QaIssueEvent;
+use PlusInfoLab\QaReporter\Models\QaIssueReport;
 
 /**
  * Shared business service for creating, querying, updating, commenting, and resolving

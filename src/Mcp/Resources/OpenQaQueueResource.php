@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Mcp\Resources;
+namespace PlusInfoLab\QaReporter\Mcp\Resources;
 
 use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Attributes\Description;
@@ -8,7 +8,7 @@ use Laravel\Mcp\Server\Attributes\MimeType;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Attributes\Uri;
 use Laravel\Mcp\Server\Resource;
-use SkillBloomer\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Services\QaReportService;
 
 #[Name('open_qa_queue')]
 #[Uri('qa://issues/open')]

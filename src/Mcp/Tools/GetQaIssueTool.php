@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Mcp\Tools;
+namespace PlusInfoLab\QaReporter\Mcp\Tools;
 
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Storage;
@@ -10,7 +10,7 @@ use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tool;
-use SkillBloomer\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Services\QaReportService;
 
 #[Name('get_qa_issue')]
 #[Description('Get complete diagnostics for a QA issue (resolved editor file/line paths, user breadcrumbs, backend SQL/exception trace, DOM/React stack, network/console errors, logs, Markdown brief, and optional inline multimodal screenshot).')]

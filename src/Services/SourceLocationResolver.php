@@ -1,13 +1,13 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Services;
+namespace PlusInfoLab\QaReporter\Services;
 
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Facades\File;
+use PlusInfoLab\QaReporter\Models\QaIssueReport;
 use ReflectionFunction;
 use ReflectionMethod;
-use SkillBloomer\QaReporter\Models\QaIssueReport;
 
 /**
  * Resolves real editor file paths and line numbers for an issue report:

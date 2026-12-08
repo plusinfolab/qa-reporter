@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Mcp\Tools;
+namespace PlusInfoLab\QaReporter\Mcp\Tools;
 
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Validation\Rule;
@@ -9,8 +9,8 @@ use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tool;
-use SkillBloomer\QaReporter\Models\QaIssueReport;
-use SkillBloomer\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Models\QaIssueReport;
+use PlusInfoLab\QaReporter\Services\QaReportService;
 
 #[Name('resolve_qa_issue')]
 #[Description('Update a QA issue status (resolved, verified, in_progress, wont_fix), record who fixed it, git branch, commit SHA, PR reference, and resolution notes.')]

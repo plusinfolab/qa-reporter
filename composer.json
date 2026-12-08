@@ -1,8 +1,15 @@
 {
-    "name": "skillbloomer/qa-reporter",
-    "description": "Self-hosted QA & bug reporting toolkit for Laravel apps (Blade, Livewire, Vue, or Inertia/React) with multi-element/React Fiber picking, smart background error grouping, correlated backend logs & SQL profiler, accountability audit trail, and MCP/CLI agent triage.",
+    "name": "plusinfolab/qa-reporter",
+    "description": "Self-hosted visual QA, error telemetry, source location resolution, and AI-agent triage workbench (/_qa, Artisan CLI, and MCP) for any Laravel application.",
     "type": "library",
     "license": "MIT",
+    "homepage": "https://github.com/plusinfolab/qa-reporter",
+    "authors": [
+        {
+            "name": "PlusInfoLab",
+            "homepage": "https://github.com/plusinfolab"
+        }
+    ],
     "keywords": [
         "laravel",
         "qa",
@@ -23,13 +30,13 @@
     },
     "autoload": {
         "psr-4": {
-            "SkillBloomer\\QaReporter\\": "src/"
+            "PlusInfoLab\\QaReporter\\": "src/"
         }
     },
     "extra": {
         "laravel": {
             "providers": [
-                "SkillBloomer\\QaReporter\\QaReporterServiceProvider"
+                "PlusInfoLab\\QaReporter\\QaReporterServiceProvider"
             ]
         }
     },

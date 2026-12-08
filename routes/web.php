@@ -3,13 +3,13 @@
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Support\Facades\Route;
-use SkillBloomer\QaReporter\Http\Controllers\QaAssetController;
-use SkillBloomer\QaReporter\Http\Controllers\QaAuthController;
-use SkillBloomer\QaReporter\Http\Controllers\QaReportController;
-use SkillBloomer\QaReporter\Http\Controllers\QaTriageController;
-use SkillBloomer\QaReporter\Http\Middleware\EnsureQaCsrfExceptApiToken;
-use SkillBloomer\QaReporter\Http\Middleware\EnsureQaEnabled;
-use SkillBloomer\QaReporter\Http\Middleware\EnsureQaTriageAccess;
+use PlusInfoLab\QaReporter\Http\Controllers\QaAssetController;
+use PlusInfoLab\QaReporter\Http\Controllers\QaAuthController;
+use PlusInfoLab\QaReporter\Http\Controllers\QaReportController;
+use PlusInfoLab\QaReporter\Http\Controllers\QaTriageController;
+use PlusInfoLab\QaReporter\Http\Middleware\EnsureQaCsrfExceptApiToken;
+use PlusInfoLab\QaReporter\Http\Middleware\EnsureQaEnabled;
+use PlusInfoLab\QaReporter\Http\Middleware\EnsureQaTriageAccess;
 
 $prefix = trim((string) config('qa-reporter.route_prefix', '_qa'), '/');
 $rateLimit = max(3, (int) config('qa-reporter.submit_per_minute', 15));

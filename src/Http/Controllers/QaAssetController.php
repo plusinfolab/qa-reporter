@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Http\Controllers;
+namespace PlusInfoLab\QaReporter\Http\Controllers;
 
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\File;

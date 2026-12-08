@@ -1,17 +1,17 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Http\Controllers;
+namespace PlusInfoLab\QaReporter\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Storage;
-use SkillBloomer\QaReporter\Http\Requests\StoreQaReportRequest;
-use SkillBloomer\QaReporter\Http\Requests\UpdateQaReportRequest;
-use SkillBloomer\QaReporter\Models\QaIssueReport;
-use SkillBloomer\QaReporter\Services\QaAccessGate;
-use SkillBloomer\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Http\Requests\StoreQaReportRequest;
+use PlusInfoLab\QaReporter\Http\Requests\UpdateQaReportRequest;
+use PlusInfoLab\QaReporter\Models\QaIssueReport;
+use PlusInfoLab\QaReporter\Services\QaAccessGate;
+use PlusInfoLab\QaReporter\Services\QaReportService;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class QaReportController extends Controller

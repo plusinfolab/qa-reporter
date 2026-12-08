@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Http\Controllers;
+namespace PlusInfoLab\QaReporter\Http\Controllers;
 
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
@@ -9,7 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
-use SkillBloomer\QaReporter\Services\QaAccessGate;
+use PlusInfoLab\QaReporter\Services\QaAccessGate;
 
 class QaAuthController extends Controller
 {

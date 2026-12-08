@@ -1,10 +1,10 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Http\Middleware;
+namespace PlusInfoLab\QaReporter\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
-use SkillBloomer\QaReporter\Services\QaAccessGate;
+use PlusInfoLab\QaReporter\Services\QaAccessGate;
 use Symfony\Component\HttpFoundation\Response;
 
 /**

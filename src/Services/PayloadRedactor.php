@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Services;
+namespace PlusInfoLab\QaReporter\Services;
 
 /**
  * Recursively sanitizes structured payloads and log lines so secrets, tokens,

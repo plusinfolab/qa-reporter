@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Services;
+namespace PlusInfoLab\QaReporter\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -191,12 +191,12 @@ class QaSettingsService
         $mcpUrl = url($cleanPrefix.'/mcp');
 
         return [
-            'composer' => "{\n    \"repositories\": [\n        {\n            \"type\": \"vcs\",\n            \"url\": \"https://github.com/plusinfolab/qa-reporter\"\n        }\n    ]\n}\n\ncomposer require skillbloomer/qa-reporter:^0.3",
+            'composer' => 'composer require plusinfolab/qa-reporter',
             'install' => "php artisan qa:install --migrate --write-env --mcp\nphp artisan qa:doctor",
             'env' => "QA_REPORTER_ENABLED=true\nQA_REPORTER_ENVIRONMENTS=local,staging\nQA_REPORTER_PUBLIC_SUBMISSION=true\nQA_REPORTER_TRIAGE_GUARDS=admin\nQA_REPORTER_TRIAGE_PASSCODE=replace-with-strong-passcode\nQA_REPORTER_API_TOKEN=replace-with-strong-token",
             'mcp_stdio' => "{\n    \"mcpServers\": {\n        \"qa-reporter\": {\n            \"command\": \"php\",\n            \"args\": [\"artisan\", \"mcp:start\", \"qa-reporter\"]\n        }\n    }\n}",
             'mcp_http' => "Endpoint: {$mcpUrl}\nHeader: Authorization: Bearer <QA_REPORTER_API_TOKEN>",
-            'cli' => "php artisan qa:list\nphp artisan qa:show QA-0001\nphp artisan qa:prompt QA-0001\nphp artisan qa:resolve QA-0001 --commit=abc1234 --notes=\"Fixed\"",
+            'cli' => "php artisan qa:list\nphp artisan qa:show QA-0001\nphp artisan qa:prompt QA-0001\nphp artisan qa:resolve QA-0001 --git --note=\"Fixed\"",
         ];
     }
 }

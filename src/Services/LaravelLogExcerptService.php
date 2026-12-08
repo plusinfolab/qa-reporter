@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Services;
+namespace PlusInfoLab\QaReporter\Services;
 
 use Illuminate\Support\Facades\File;
 

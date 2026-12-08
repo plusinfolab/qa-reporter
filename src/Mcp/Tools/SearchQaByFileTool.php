@@ -1,6 +1,6 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Mcp\Tools;
+namespace PlusInfoLab\QaReporter\Mcp\Tools;
 
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -8,7 +8,7 @@ use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tool;
-use SkillBloomer\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Services\QaReportService;
 
 #[Name('search_qa_by_file')]
 #[Description('Find QA bug reports referencing a specific editor file path, React component name, or controller (e.g. "OverviewTab.tsx" or "AnalyticsController").')]

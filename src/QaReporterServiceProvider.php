@@ -1,32 +1,32 @@
 <?php
 
-namespace SkillBloomer\QaReporter;
+namespace PlusInfoLab\QaReporter;
 
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\ServiceProvider;
 use Inertia\Inertia;
 use Laravel\Mcp\Facades\Mcp;
-use SkillBloomer\QaReporter\Console\Commands\QaDoctorCommand;
-use SkillBloomer\QaReporter\Console\Commands\QaInstallCommand;
-use SkillBloomer\QaReporter\Console\Commands\QaListCommand;
-use SkillBloomer\QaReporter\Console\Commands\QaPromptCommand;
-use SkillBloomer\QaReporter\Console\Commands\QaPruneCommand;
-use SkillBloomer\QaReporter\Console\Commands\QaResolveCommand;
-use SkillBloomer\QaReporter\Console\Commands\QaShowCommand;
-use SkillBloomer\QaReporter\Http\Middleware\AttachQaRequestContext;
-use SkillBloomer\QaReporter\Http\Middleware\EnsureQaEnabled;
-use SkillBloomer\QaReporter\Http\Middleware\EnsureQaTriageAccess;
-use SkillBloomer\QaReporter\Mcp\QaReporterMcpServer;
-use SkillBloomer\QaReporter\Services\DeviceContextResolver;
-use SkillBloomer\QaReporter\Services\LaravelLogExcerptService;
-use SkillBloomer\QaReporter\Services\LaravelRequestProfiler;
-use SkillBloomer\QaReporter\Services\PayloadRedactor;
-use SkillBloomer\QaReporter\Services\QaAccessGate;
-use SkillBloomer\QaReporter\Services\QaReportService;
-use SkillBloomer\QaReporter\Services\QaSettingsService;
-use SkillBloomer\QaReporter\Services\QaWebhookNotifier;
-use SkillBloomer\QaReporter\Services\SourceLocationResolver;
+use PlusInfoLab\QaReporter\Console\Commands\QaDoctorCommand;
+use PlusInfoLab\QaReporter\Console\Commands\QaInstallCommand;
+use PlusInfoLab\QaReporter\Console\Commands\QaListCommand;
+use PlusInfoLab\QaReporter\Console\Commands\QaPromptCommand;
+use PlusInfoLab\QaReporter\Console\Commands\QaPruneCommand;
+use PlusInfoLab\QaReporter\Console\Commands\QaResolveCommand;
+use PlusInfoLab\QaReporter\Console\Commands\QaShowCommand;
+use PlusInfoLab\QaReporter\Http\Middleware\AttachQaRequestContext;
+use PlusInfoLab\QaReporter\Http\Middleware\EnsureQaEnabled;
+use PlusInfoLab\QaReporter\Http\Middleware\EnsureQaTriageAccess;
+use PlusInfoLab\QaReporter\Mcp\QaReporterMcpServer;
+use PlusInfoLab\QaReporter\Services\DeviceContextResolver;
+use PlusInfoLab\QaReporter\Services\LaravelLogExcerptService;
+use PlusInfoLab\QaReporter\Services\LaravelRequestProfiler;
+use PlusInfoLab\QaReporter\Services\PayloadRedactor;
+use PlusInfoLab\QaReporter\Services\QaAccessGate;
+use PlusInfoLab\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Services\QaSettingsService;
+use PlusInfoLab\QaReporter\Services\QaWebhookNotifier;
+use PlusInfoLab\QaReporter\Services\SourceLocationResolver;
 
 class QaReporterServiceProvider extends ServiceProvider
 {

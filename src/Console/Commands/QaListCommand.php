@@ -1,9 +1,9 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Console\Commands;
+namespace PlusInfoLab\QaReporter\Console\Commands;
 
 use Illuminate\Console\Command;
-use SkillBloomer\QaReporter\Services\QaReportService;
+use PlusInfoLab\QaReporter\Services\QaReportService;
 
 class QaListCommand extends Command
 {

@@ -1,13 +1,13 @@
 <?php
 
-namespace SkillBloomer\QaReporter\Console\Commands;
+namespace PlusInfoLab\QaReporter\Console\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
-use SkillBloomer\QaReporter\Services\QaAccessGate;
+use PlusInfoLab\QaReporter\Services\QaAccessGate;
 
 class QaDoctorCommand extends Command
 {
